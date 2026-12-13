@@ -196,7 +196,7 @@ admin.post('/quotes/:id/accept', wrap((req) => {
 }));
 admin.post('/quotes/:id/duplicate', wrap((req) => {
   const q = one('SELECT * FROM quotes WHERE id=?', req.params.id);
-  const { id, number, token: _t, sent_at, viewed_at, accepted_at, declined_at, ...rest } = q;
+  const { id, number, token: _t, sent_at, viewed_at, accepted_at, declined_at, trip_id: _tid, ...rest } = q; // a copy is its own quote, not tied to the trip
   const nid = insert('quotes', { ...rest, number: randomRef('Q', 'quotes', 'number'), seq: nextSeq('quotes'), token: token(), status: 'draft', created_at: now(), updated_at: now() });
   return { id: nid };
 }));
@@ -262,6 +262,7 @@ admin.post('/payments/quick', wrap((req) => quickPayment(req.body || {}, req.use
 admin.get('/payments', wrap(() => all('SELECT p.*, i.number invoice_number, c.id customer_id, c.name customer_name FROM payments p JOIN invoices i ON i.id=p.invoice_id LEFT JOIN customers c ON c.id=i.customer_id ORDER BY p.id DESC LIMIT 300')));
 
 admin.get('/trips/:id/detail', wrap((req) => ({ ...S.tripDetail(Number(req.params.id)), events: all('SELECT * FROM trip_events WHERE trip_id=? ORDER BY id DESC', req.params.id), rfqs: all('SELECT r.*, v.name vendor_name FROM rfqs r JOIN vendors v ON v.id=r.vendor_id WHERE r.trip_id=?', req.params.id), invoices: all('SELECT id,number,status,total_cents,amount_paid_cents FROM invoices WHERE trip_id=?', req.params.id), contracts: all('SELECT id,number,status,signer_name,signed_at,total_cents FROM contracts WHERE trip_id=? ORDER BY id DESC', req.params.id), maps_url: mapsDirUrl(normItinerary(parse(one('SELECT itinerary FROM trips WHERE id=?', req.params.id)?.itinerary, []))) })));
+admin.post('/trips/:id/quote', wrap((req) => S.quoteFromTrip(Number(req.params.id))));
 admin.post('/trips/:id/text-driver', wrap(async (req) => { const r = await S.textDriverTrip(Number(req.params.id)); if (!r?.ok) throw bad(r?.error || 'The text did not send.'); return { ok: true }; }));
 admin.post('/trips/:id/driver-info', wrap(async (req) => ({ ok: true, result: await S.sendDriverInfo(Number(req.params.id), { to: (Array.isArray(req.body?.to) ? req.body.to : ['customer']).filter((x) => ['customer', 'contact'].includes(x)), email: req.body?.email !== false, sms: req.body?.sms !== false }) })));
 admin.post('/trips/:id/confirm-email', wrap(async (req) => ({ ok: true, email: await S.sendTripConfirmation(Number(req.params.id)) })));

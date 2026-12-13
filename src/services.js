@@ -109,6 +109,26 @@ export function quoteFromRequest(request_id) {
   update('requests', r.id, { status: 'quoting', updated_at: now() });
   return id;
 }
+/** A quote made from a trip that was set up by hand (a draft trip). Accepting the quote books that same trip, it does not make a second one. */
+export function quoteFromTrip(trip_id) {
+  const t = one('SELECT * FROM trips WHERE id=?', trip_id);
+  if (!t) throw Object.assign(new Error('Trip not found'), { status: 404 });
+  if (t.quote_id) throw Object.assign(new Error('This trip already came from a quote.'), { status: 400 });
+  const open = one("SELECT id FROM quotes WHERE trip_id=? AND status IN ('draft','sent') ORDER BY id DESC", trip_id);
+  if (open) return { quote_id: open.id, existing: true };
+  if (!t.customer_id) throw Object.assign(new Error('Pick a customer on the trip first.'), { status: 400 });
+  const days = Number(getSetting('quote_valid_days')) || 7;
+  const it = normItinerary(parse(t.itinerary, []));
+  const id = insert('quotes', {
+    number: randomRef('Q', 'quotes', 'number'), seq: nextSeq('quotes'), customer_id: t.customer_id, request_id: null, trip_id: t.id, status: 'draft',
+    title: t.title || `${t.pickup || 'Charter'} → ${t.dropoff || ''}`.trim(), items: [{ desc: 'Charter service', qty: 1, unit_cents: Number(t.price_cents) || 0 }],
+    tax_rate: Number(getSetting('tax_rate')) || 0, deposit_pct: Number(getSetting('deposit_pct')) || 50, valid_until: localDate(addDays(new Date(), days)),
+    trip: { purpose: t.purpose, itinerary: it.length ? it : fromLegacy(t), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle_id: t.vehicle_id, notes: t.notes },
+    token: token(), created_at: now(), updated_at: now(),
+  });
+  log('admin', 'quote.from_trip', 'quote', id, t.ref);
+  return { quote_id: id, existing: false };
+}
 function customerOf(id) { return one('SELECT * FROM customers WHERE id=?', id) || {}; }
 
 export async function sendQuote(id, actor, { skip_email = false, skip_sms = false } = {}) {
@@ -145,10 +165,11 @@ export function acceptQuote(id, actor = 'customer') {
   const out = tx(() => {
     update('quotes', id, { status: 'accepted', accepted_at: now(), updated_at: now() });
     const ref = randomRef('TRIP', 'trips', 'ref');
-    const tripId = insert('trips', {
-      ref, seq: nextSeq('trips'), customer_id: q.customer_id, quote_id: id, status: 'booked', title: q.title, purpose: t.purpose, itinerary: normItinerary(t.itinerary), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops,
-      depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle_id: t.vehicle_id, price_cents: q.total_cents, notes: t.notes, created_at: now(), updated_at: now(),
-    });
+    const linked = q.trip_id ? one('SELECT * FROM trips WHERE id=?', q.trip_id) : null; // a draft trip this quote was made from
+    const fields = { title: q.title, purpose: t.purpose, itinerary: normItinerary(t.itinerary), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle_id: t.vehicle_id, price_cents: q.total_cents, notes: t.notes };
+    let tripId;
+    if (linked && !linked.quote_id) { tripId = linked.id; update('trips', tripId, { ...fields, quote_id: id, updated_at: now() }); } // book the same trip: its driver, vendor and history stay
+    else tripId = insert('trips', { ref, seq: nextSeq('trips'), customer_id: q.customer_id, quote_id: id, status: 'booked', ...fields, created_at: now(), updated_at: now() });
     const deposit = q.pay_full ? 0 : Math.round((q.total_cents * (q.deposit_pct || 0)) / 100);
     const due = localDate(addDays(new Date(), Number(getSetting('invoice_due_days')) || 7));
     const invId = insert('invoices', {
