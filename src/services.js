@@ -176,6 +176,8 @@ export function acceptQuote(id, actor = 'customer') {
       number: randomRef('INV', 'invoices', 'number'), seq: nextSeq('invoices'), customer_id: q.customer_id, trip_id: tripId, quote_id: id, status: 'draft', title: q.title, items: q.items, tax_rate: q.tax_rate, pay_full: q.pay_full || 0, cc_fee_on: q.cc_fee_on || 0, cc_fee_pct: q.cc_fee_pct || 0, cc_fee_flat_cents: q.cc_fee_flat_cents || 0,
       ...totals(parse(q.items, []), q.tax_rate), deposit_cents: deposit, due_date: due, token: token(), created_at: now(), updated_at: now(),
     });
+    const winQ = one("SELECT * FROM rfqs WHERE quote_id=? AND status='accepted' ORDER BY id DESC", id); // a vendor chosen while this was still a draft quote
+    if (winQ) update('trips', tripId, { vendor_id: winQ.vendor_id, vendor_cost_cents: winQ.price_cents || 0 });
     if (q.request_id) {
       update('requests', q.request_id, { status: 'converted', updated_at: now() });
       const win = one("SELECT * FROM rfqs WHERE request_id=? AND status='accepted'", q.request_id);
@@ -363,9 +365,14 @@ function applyEdits(base, e) {
   else Object.assign(out, { depart_at: e.depart_at || base.depart_at, return_at: e.return_at || '' });
   return out;
 }
-export async function sendRFQs({ request_id, trip_id, vendor_ids, message, edits, save_to_request }) {
+export async function sendRFQs({ request_id, trip_id, quote_id, vendor_ids, message, edits, save_to_request }) {
   let snap;
-  if (trip_id) { const t = one('SELECT * FROM trips WHERE id=?', trip_id); snap = { purpose: t.purpose, itinerary: normItinerary(parse(t.itinerary, [])), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle: one('SELECT name FROM vehicles WHERE id=?', t.vehicle_id)?.name, notes: t.notes }; }
+  if (quote_id) { // a draft quote sent out as a quote request to vendors
+    const q = one('SELECT * FROM quotes WHERE id=?', quote_id); if (!q) throw Object.assign(new Error('Quote not found'), { status: 404 });
+    let d = parse(q.trip, {}); if (edits) d = applyEdits(d, edits);
+    request_id = request_id || q.request_id || null;
+    snap = { purpose: d.purpose, itinerary: normItinerary(d.itinerary?.length ? d.itinerary : fromLegacy(d)), pickup: d.pickup, dropoff: d.dropoff, stops: d.stops, depart_at: d.depart_at, return_at: d.return_at, passengers: d.passengers, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : undefined, notes: d.notes };
+  } else if (trip_id) { const t = one('SELECT * FROM trips WHERE id=?', trip_id); snap = { purpose: t.purpose, itinerary: normItinerary(parse(t.itinerary, [])), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle: one('SELECT name FROM vehicles WHERE id=?', t.vehicle_id)?.name, notes: t.notes }; }
   else { const r = one('SELECT * FROM requests WHERE id=?', request_id); let d = parse(r.details, {});
     if (edits && request_id) { d = applyEdits(d, edits); if (save_to_request) saveRevision(r, d); } snap = { purpose: d.purpose, itinerary: normItinerary(d.itinerary), pickup: d.pickup, dropoff: d.dropoff, stops: d.stops, depart_at: d.depart_at, return_at: d.return_at, passengers: d.passengers, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : d.vehicle_pref, notes: d.comments }; }
   if (edits && trip_id) { const d = applyEdits({}, edits); snap = { ...snap, purpose: d.purpose, passengers: d.passengers, depart_at: d.depart_at, return_at: d.return_at, itinerary: d.itinerary || snap.itinerary, pickup: d.pickup ?? snap.pickup, dropoff: d.dropoff ?? snap.dropoff, stops: d.stops ?? snap.stops, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : snap.vehicle, notes: d.comments || snap.notes }; }
@@ -374,7 +381,7 @@ export async function sendRFQs({ request_id, trip_id, vendor_ids, message, edits
     const v = one('SELECT * FROM vendors WHERE id=?', vid);
     if (!v) continue;
     const ref = randomRef('RFQ', 'rfqs', 'ref');
-    const id = insert('rfqs', { ref, seq: nextSeq('rfqs'), request_id: request_id || null, trip_id: trip_id || null, vendor_id: vid, token: token(), status: 'sent', message, snapshot: snap, sent_at: now(), created_at: now() });
+    const id = insert('rfqs', { ref, seq: nextSeq('rfqs'), request_id: request_id || null, trip_id: trip_id || null, quote_id: quote_id || null, vendor_id: vid, token: token(), status: 'sent', message, snapshot: snap, sent_at: now(), created_at: now() });
     const r = one('SELECT * FROM rfqs WHERE id=?', id);
     let res = { ok: false, error: 'Vendor has no email' };
     if (v.email) {
@@ -400,6 +407,7 @@ function saveRevision(r, d) {
 
 function rfqTrip(r) {
   let tripId = r.trip_id;
+  if (!tripId && r.quote_id) tripId = one('SELECT id FROM trips WHERE quote_id=? ORDER BY id DESC', r.quote_id)?.id;
   if (!tripId && r.request_id) tripId = one('SELECT t.id FROM trips t JOIN quotes q ON q.id=t.quote_id WHERE q.request_id=? ORDER BY t.id DESC', r.request_id)?.id;
   return tripId ? one('SELECT * FROM trips WHERE id=?', tripId) : null;
 }
@@ -413,7 +421,7 @@ export async function acceptRFQ(id, o = {}) {
   if (o.notes != null) upd.response_notes = String(o.notes).slice(0, 1000);
   tx(() => {
     update('rfqs', id, upd);
-    run("UPDATE rfqs SET status='closed', closed_by=? WHERE id<>? AND status IN ('sent','responded') AND ((request_id IS NOT NULL AND request_id=?) OR (trip_id IS NOT NULL AND trip_id=?))", id, id, r.request_id ?? -1, r.trip_id ?? -1);
+    run("UPDATE rfqs SET status='closed', closed_by=? WHERE id<>? AND status IN ('sent','responded') AND ((request_id IS NOT NULL AND request_id=?) OR (trip_id IS NOT NULL AND trip_id=?) OR (quote_id IS NOT NULL AND quote_id=?))", id, id, r.request_id ?? -1, r.trip_id ?? -1, r.quote_id ?? -1);
     const t = rfqTrip(r);
     if (t) update('trips', t.id, { vendor_id: r.vendor_id, vendor_cost_cents: price, updated_at: now() });
   });
@@ -432,7 +440,7 @@ export async function retractRFQ(id, { notify = false, message = '' } = {}) {
     const reopen = "UPDATE rfqs SET status=CASE WHEN price_cents>0 THEN 'responded' ELSE 'sent' END, closed_by=NULL WHERE status='closed' AND id<>?";
     // Awards made before closures were tracked have no marker, so every closed sibling of that trip/request reopens. Hand-closed ones (closed_by -1) stay closed.
     if (r.awarded_at) run(reopen + ' AND closed_by=?', id, id);
-    else run(reopen + ' AND (closed_by=? OR closed_by IS NULL) AND ((request_id IS NOT NULL AND request_id=?) OR (trip_id IS NOT NULL AND trip_id=?))', id, id, r.request_id ?? -1, r.trip_id ?? -1);
+    else run(reopen + ' AND (closed_by=? OR closed_by IS NULL) AND ((request_id IS NOT NULL AND request_id=?) OR (trip_id IS NOT NULL AND trip_id=?) OR (quote_id IS NOT NULL AND quote_id=?))', id, id, r.request_id ?? -1, r.trip_id ?? -1, r.quote_id ?? -1);
     const t = rfqTrip(r);
     if (t && t.vendor_id === r.vendor_id) update('trips', t.id, { vendor_id: null, vendor_cost_cents: 0, updated_at: now() });
   });
