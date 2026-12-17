@@ -21,6 +21,7 @@ function css() {
 .itn-tools button:hover{border-color:var(--blue,#0078c0);color:var(--blue,#0078c0)}.itn-tools .rm:hover{border-color:#c0392b;color:#c0392b}
 .itn-add{display:flex;gap:8px;flex-wrap:wrap}.itn-add button{font:600 .85rem var(--head,sans-serif);padding:7px 14px;border-radius:9px;border:1.5px dashed var(--blue,#0078c0);background:#fff;color:var(--blue,#0078c0);cursor:pointer;min-height:36px}.itn-add button:hover{background:#e3f1fa}
 .itn-hint{font-size:.78rem;color:#5a6e7d}
+.itn-buses{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}.itn-buses:empty{display:none}.itn-bl{font:700 .68rem var(--head,sans-serif);letter-spacing:.08em;text-transform:uppercase;color:#5a6e7d}.itn-bc{display:inline-flex;gap:5px;align-items:center;font-size:.8rem;background:#fff;border:1.5px solid var(--line,#dbe5ec);border-radius:99px;padding:3px 10px;cursor:pointer;margin:0}.itn-bc input{width:auto;min-height:0;margin:0}.itn-bt{color:#5a6e7d;font-size:.72rem}
 .itn-grip{width:22px;align-self:start;margin-top:5px;height:30px;border:0;background:none;cursor:grab;touch-action:none;padding:0;display:grid;place-items:center;border-radius:6px}
 .itn-grip i{display:block;width:12px;height:16px;background:radial-gradient(circle,#7d90a0 1.6px,transparent 1.8px) 0 0/6px 6px}
 .itn-grip:hover i,.itn-grip:focus-visible i{background-image:radial-gradient(circle,#0078c0 1.6px,transparent 1.8px)}.itn-grip:focus-visible{outline:2px solid #0078c0}
@@ -42,7 +43,7 @@ function css() {
  * mount(container, { value: [], staff: false, roundTrip: false })
  * returns { get(), set(arr), setRoundTrip(bool), onChange(fn) }
  */
-export function itineraryEditor(box, { value = [], staff = false, roundTrip = false } = {}) {
+export function itineraryEditor(box, { value = [], staff = false, roundTrip = false, buses = null } = {}) {
   css();
   const kinds = staff ? Object.keys(KINDS) : PUBLIC_KINDS;
   let rows = value.length ? value.map((x) => ({ ...x })) : preset(roundTrip);
@@ -67,12 +68,25 @@ export function itineraryEditor(box, { value = [], staff = false, roundTrip = fa
       <label>Passengers<input type="number" min="0" data-f="pax" value="${r.pax || ''}"></label>
       <label>Note<input data-f="note" value="${esc(r.note || '')}" placeholder="Gate, entrance…"></label>
       ${staff ? `<label>On-site contact<input data-f="contact_name" value="${esc(r.contact_name || '')}"></label><label>Contact phone<input data-f="contact_phone" value="${esc(r.contact_phone || '')}"></label>` : ''}</div>
+      ${staff && buses ? '<div class="itn-buses"></div>' : ''}
       <div class="itn-tools"><button type="button" data-a="more">${r.wait_min || r.note || r.pax || r.time ? 'Hide details' : 'Time, wait, notes'}</button><button type="button" data-a="up" ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button><button type="button" data-a="down" ${i === rows.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>${rows.length > 1 ? '<button type="button" class="rm" data-a="rm" aria-label="Remove stop">Remove</button>' : ''}</div></div>`).join('')}
       <div class="itn-add"><button type="button" data-add="pickup">+ Extra pickup</button><button type="button" data-add="stop">+ Stop</button><button type="button" data-add="dropoff">+ Drop-off</button><button type="button" data-add="return_pickup">+ Return pickup</button>${staff ? '<button type="button" data-add="start">+ Bus start</button><button type="button" data-add="end">+ Bus end</button>' : ''}</div>
       <div class="itn-hint">Stops are in driving order. Each extra pickup, stop and drop-off is quoted by our team.</div></div>`;
+    paintBuses();
     box.querySelectorAll('input[data-pl]').forEach((inp) => {
       const i = +inp.closest('.itn-row').dataset.i;
       attachPlaces(inp, { onPick: (p) => { Object.assign(rows[i], { address: p.address, place_id: p.place_id, lat: p.lat, lng: p.lng }); delete rows[i].auto; syncAuto(); refreshAuto(); cb(); } });
+    });
+  }
+  // "Buses at this stop": shown when the trip has more than one bus. Nothing ticked off means every bus goes there.
+  function paintBuses() {
+    if (!staff || !buses) return;
+    const list = buses() || [];
+    box.querySelectorAll('.itn-row').forEach((el) => {
+      const r = rows[+el.dataset.i], host = el.querySelector('.itn-buses'); if (!host) return;
+      if (list.length < 2) { host.innerHTML = ''; return; }
+      const mixed = new Set(list.map((b) => b.type || '')).size > 1; // different vehicle types: name the type on each chip
+      host.innerHTML = `<span class="itn-bl">Buses at this stop</span>${list.map((b, n) => `<label class="itn-bc" title="${esc(b.type || '')}"><input type="checkbox" data-bus="${esc(b.id)}" ${!r.bus_ids || r.bus_ids.includes(b.id) ? 'checked' : ''}> ${esc(b.label || 'Bus ' + (n + 1))}${mixed && b.type ? ` <span class="itn-bt">${esc(b.type)}</span>` : ''}</label>`).join('')}`;
     });
   }
   function refreshAuto() { box.querySelectorAll('.itn-row').forEach((el) => { const r = rows[+el.dataset.i]; if (r.auto) el.querySelector('[data-f=address]').value = r.address || ''; }); }
@@ -83,7 +97,16 @@ export function itineraryEditor(box, { value = [], staff = false, roundTrip = fa
     else rows[i][f] = el.value;
     cb();
   });
-  box.addEventListener('change', (e) => { const el = e.target.closest('[data-f=kind]'); if (el) { const i = +el.closest('.itn-row').dataset.i; rows[i].kind = el.value; delete rows[i].auto; draw(); cb(); } });
+  box.addEventListener('change', (e) => {
+    const bc = e.target.closest('[data-bus]');
+    if (bc) {
+      const row = bc.closest('.itn-row'), i = +row.dataset.i, all = (buses() || []).map((b) => b.id);
+      let sel = [...row.querySelectorAll('[data-bus]')].filter((x) => x.checked).map((x) => x.dataset.bus);
+      if (!sel.length) { bc.checked = true; sel = [bc.dataset.bus]; } // a stop needs at least one bus
+      if (sel.length === all.length) delete rows[i].bus_ids; else rows[i].bus_ids = sel;
+      cb(); return;
+    }
+    const el = e.target.closest('[data-f=kind]'); if (el) { const i = +el.closest('.itn-row').dataset.i; rows[i].kind = el.value; delete rows[i].auto; draw(); cb(); } });
   box.addEventListener('click', (e) => {
     const add = e.target.closest('[data-add]');
     if (add) { rows.push({ kind: add.dataset.add, address: '' }); draw(); cb(); box.querySelector('.itn-row:last-of-type input[data-f=address]')?.focus(); return; }
@@ -125,6 +148,7 @@ export function itineraryEditor(box, { value = [], staff = false, roundTrip = fa
     set: (arr) => { rows = arr.length ? arr.map((x) => ({ ...x })) : preset(false); draw(); },
     setRoundTrip(rt) { const has = rows.some((r) => r.kind === 'return_pickup'); if (rt && !has && rows.every((r) => !r.address || r.kind === 'pickup' || r.kind === 'dropoff') && rows.length <= 2) { rows.push({ kind: 'return_pickup', address: '', auto: 'dropoff' }, { kind: 'dropoff', address: '', auto: 'pickup' }); draw(); } if (!rt && has && rows.filter((r) => r.auto).length === 2) { rows = rows.filter((r) => !r.auto); draw(); } cb(); },
     onChange: (fn) => { cb = fn; },
+    refreshBuses: paintBuses,
   };
 }
 export const KIND_LABELS = KINDS;

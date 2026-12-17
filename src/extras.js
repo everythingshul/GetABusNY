@@ -7,7 +7,7 @@ import { localDate, all, one, run, insert, update, now, token, nextNumber, rando
 import { sendEmail, emailShell, esc, money, BASE_URL, notifyOwner } from './integrations.js';
 import { syncLedger } from './ledger.js';
 import { tripDetail, fmtWhen, fmtDate, localToDate, link, icsKey, naiveMs } from './services.js';
-import { customerItinerary, finalDropoff, normItinerary, fromLegacy, itineraryText, KINDS, summarize } from './itinerary.js';
+import { cleanBuses, cleanMoreTrips, busSummary, customerItinerary, finalDropoff, normItinerary, fromLegacy, itineraryText, KINDS, summarize } from './itinerary.js';
 import { buildXlsx } from './xlsx.js';
 
 const DATA = process.env.DATA_DIR || path.join(process.cwd(), 'data');
@@ -42,10 +42,17 @@ export function buildSnapshot({ quote, trip, items, itinerary }) {
   const flat = qt || t || {};
   const veh = flat.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', flat.vehicle_id)?.name : null;
   const depPct = quote ? (quote.pay_full ? 100 : quote.deposit_pct) : Number(getSetting('deposit_pct')) || 50;
+  // buses on the trip, and every extra trip when the agreement is for the whole quote
+  const vName = (id) => one('SELECT name FROM vehicles WHERE id=?', id)?.name || '';
+  const labelled = (buses) => cleanBuses(buses).map((b, i) => ({ id: b.id, label: b.label || `Bus ${i + 1}`, type: vName(b.vehicle_id) }));
+  const mq = quote || (trip?.quote_id && one('SELECT MIN(id) m FROM trips WHERE quote_id=?', trip.quote_id)?.m === trip.id ? one('SELECT * FROM quotes WHERE id=?', trip.quote_id) : null);
+  const moreTrips = cleanMoreTrips(mq?.more_trips).map((x) => ({ title: x.title, purpose: x.purpose, passengers: x.passengers, depart_at: x.depart_at, return_at: x.return_at, itinerary: x.itinerary, bus_list: labelled(x.buses), buses_text: busSummary(x.buses, vName) }));
+  const mainBuses = labelled(flat.buses);
   return {
     business: { name: getSetting('business_name'), phone: getSetting('phone'), email: getSetting('email'), address: getSetting('address') },
     customer: { name: c.name, email: c.email, phone: c.phone, company: c.company },
-    trip: { purpose: flat.purpose || '', passengers: flat.passengers, depart_at: flat.depart_at, return_at: flat.return_at, vehicle: veh },
+    trip: { purpose: flat.purpose || '', passengers: flat.passengers, depart_at: flat.depart_at, return_at: flat.return_at, vehicle: veh, bus_list: mainBuses, buses_text: busSummary(cleanBuses(flat.buses), vName) },
+    more_trips: moreTrips,
     itinerary: it, items: lines, tax_rate: taxRate, ...tot, deposit_pct: depPct, deposit_cents: Math.round((tot.total_cents * depPct) / 100),
     terms: CONTRACT_TERMS, prepared: now().slice(0, 10), revision: quote?.revision || 1,
   };
@@ -125,8 +132,16 @@ export async function contractPdf(k, sigPng) {
   head('Trip');
   text(`${b.trip?.purpose ? b.trip.purpose + ' · ' : ''}Passengers: ${b.trip?.passengers || '-'}${b.trip?.vehicle ? ' · Vehicle: ' + b.trip.vehicle : ''}`);
   text(`Departure: ${fmtWhen(b.trip?.depart_at)}    Return: ${fmtWhen(b.trip?.return_at)}`);
-  head('Itinerary');
-  customerItinerary(b.itinerary).forEach((x, i) => text(`${i + 1}. ${x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind]}: ${x.address}${x.time ? ' @ ' + fmtWhen(x.time) : ''}${x.wait_min ? ' (wait ' + x.wait_min + ' min)' : ''}${x.note ? ', ' + x.note : ''}`));
+  if (b.trip?.buses_text) text(`Buses: ${b.trip.buses_text}`, { f: bold });
+  const servedBy = (x, list) => { const mixed = new Set(list.map((q) => q.type || '')).size > 1; return list.length > 1 && x.bus_ids?.length ? `, served by ${x.bus_ids.map((id) => { const m = list.find((q) => q.id === id); return m ? m.label + (mixed && m.type ? ` (${m.type})` : '') : ''; }).filter(Boolean).join(', ')}` : ''; };
+  head((b.more_trips || []).length ? 'Trip 1: Itinerary' : 'Itinerary');
+  customerItinerary(b.itinerary).forEach((x, i) => text(`${i + 1}. ${x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind]}: ${x.address}${x.time ? ' @ ' + fmtWhen(x.time) : ''}${x.wait_min ? ' (wait ' + x.wait_min + ' min)' : ''}${x.note ? ', ' + x.note : ''}${servedBy(x, b.trip?.bus_list || [])}`));
+  (b.more_trips || []).forEach((m, n) => {
+    head(`Trip ${n + 2}${m.title ? ': ' + m.title : m.purpose ? ': ' + m.purpose : ''}`);
+    text(`${m.purpose ? m.purpose + ' · ' : ''}Passengers: ${m.passengers || '-'}    Departure: ${fmtWhen(m.depart_at)}${m.return_at ? '    Return: ' + fmtWhen(m.return_at) : ''}`);
+    if (m.buses_text) text(`Buses: ${m.buses_text}`, { f: bold });
+    customerItinerary(m.itinerary).forEach((x, i) => text(`${i + 1}. ${x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind]}: ${x.address}${x.time ? ' @ ' + fmtWhen(x.time) : ''}${x.wait_min ? ' (wait ' + x.wait_min + ' min)' : ''}${servedBy(x, m.bus_list || [])}`));
+  });
   head('Price');
   (b.items || []).filter((x) => x.qty && x.unit_cents).forEach((x) => text(`${x.desc}    ${x.qty} x ${money(x.unit_cents)} = ${money(Math.round(x.qty * x.unit_cents))}`));
   if (b.tax_cents) text(`Tax (${b.tax_rate}%): ${money(b.tax_cents)}`);

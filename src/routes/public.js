@@ -1,5 +1,5 @@
 import express from 'express';
-import { customerItinerary, finalDropoff, normItinerary } from '../itinerary.js';
+import { customerItinerary, finalDropoff, normItinerary, cleanBuses, cleanMoreTrips, busSummary } from '../itinerary.js';
 import { localDate, all, one, run, update, insert, now, getSetting, getJSON, parse, log, cardFeeText, cardFee } from '../db.js';
 import { limit, signLink, linkOk } from '../auth.js';
 import { saveCardFromPayment, saveCardFromSetup } from '../cards.js';
@@ -71,6 +71,7 @@ pub.post('/contact', limit('contact', 6, 3600000), (req, res) => {
 });
 
 // ----- customer quote page -----
+const busVehicleNames = (q) => { const ids = new Set(); const t0 = parse(q.trip, {}); for (const b of [...cleanBuses(t0.buses), ...cleanMoreTrips(q.more_trips).flatMap((x) => x.buses)]) if (b.vehicle_id) ids.add(b.vehicle_id); if (t0.vehicle_id) ids.add(Number(t0.vehicle_id)); return Object.fromEntries([...ids].map((id) => [id, one('SELECT name FROM vehicles WHERE id=?', id)?.name || ''])); };
 const quoteView = (q) => {
   const c = one('SELECT name FROM customers WHERE id=?', q.customer_id);
   const expired = q.status === 'sent' && q.valid_until && q.valid_until < today();
@@ -78,6 +79,7 @@ const quoteView = (q) => {
     number: q.number, sig_waived: !!q.sig_waived, status: expired ? 'expired' : q.status, title: q.title, items: parse(q.items, []), tax_rate: q.tax_rate, subtotal_cents: q.subtotal_cents, tax_cents: q.tax_cents, total_cents: q.total_cents,
     deposit_cents: q.pay_full ? q.total_cents : Math.round((q.total_cents * q.deposit_pct) / 100), deposit_pct: q.pay_full ? 100 : q.deposit_pct, pay_full: !!q.pay_full, valid_until: q.valid_until, notes: q.notes, trip: parse(q.trip, {}), customer_name: c?.name,
     vehicle: one('SELECT name FROM vehicles WHERE id=?', parse(q.trip, {}).vehicle_id ?? null)?.name,
+    more_trips: cleanMoreTrips(q.more_trips), vehicles: busVehicleNames(q),
     revision: q.revision || 1,
     revisions: all('SELECT revision, changed_at, reason, changes, total_before, total_after FROM quote_revisions WHERE quote_id=? ORDER BY revision DESC LIMIT 5', q.id).map((r) => ({ ...r, changes: parse(r.changes, []).filter((c) => c.label !== 'Note to customer') })),
   };
@@ -129,7 +131,9 @@ pub.post('/quote/:token/question', limit('qq', 6, 3600000), (req, res) => {
 });
 
 // ----- invoice payment -----
-const tripForInvoice = (id) => { const t = one('SELECT pickup,dropoff,depart_at,return_at,passengers,itinerary FROM trips WHERE id=?', id); if (!t) return null; const { itinerary, ...rest } = t; const it = normItinerary(parse(itinerary, [])); return { ...rest, itinerary: customerItinerary(it), final_dropoff: finalDropoff(it) || null }; };
+const tripView = (t) => { const it = normItinerary(parse(t.itinerary, [])), buses = cleanBuses(t.buses), vn = (id) => one('SELECT name FROM vehicles WHERE id=?', id)?.name || ''; return { title: t.title, purpose: t.purpose, pickup: t.pickup, dropoff: t.dropoff, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, itinerary: customerItinerary(it), final_dropoff: finalDropoff(it) || null, buses_text: busSummary(buses, vn), bus_list: buses.map((b, n) => ({ id: b.id, label: b.label || `Bus ${n + 1}`, type: vn(b.vehicle_id) })) }; };
+const moreTripsForInvoice = (i) => (i.quote_id ? all('SELECT * FROM trips WHERE quote_id=? AND id<>? ORDER BY id', i.quote_id, i.trip_id || 0).map(tripView) : []);
+const tripForInvoice = (id) => { const t = one('SELECT * FROM trips WHERE id=?', id); return t ? tripView(t) : null; }; // only what the customer may see
 const invView = (i) => {
   const c = one('SELECT name FROM customers WHERE id=?', i.customer_id);
   const bal = invoiceBalance(i);
@@ -140,7 +144,7 @@ const invView = (i) => {
     card: one('SELECT card_brand b, card_last4 l FROM customers WHERE id=? AND card_pm IS NOT NULL', i.customer_id) || null,
     paid_cents: i.amount_paid_cents, balance_cents: bal, deposit_due_cents: depDue, due_date: i.due_date, notes: i.notes, customer_name: c?.name, overdue: ['sent', 'partial'].includes(i.status) && i.due_date && i.due_date < today(),
     payments: all("SELECT amount_cents,method,created_at FROM payments WHERE invoice_id=? AND status='succeeded' ORDER BY id", i.id),
-    trip: i.trip_id ? tripForInvoice(i.trip_id) : null,
+    trip: i.trip_id ? tripForInvoice(i.trip_id) : null, more_trips: moreTripsForInvoice(i),
     payments_enabled: !!(integ().stripe && env('STRIPE_PUBLISHABLE_KEY')), publishable_key: env('STRIPE_PUBLISHABLE_KEY') || null, business: { name: getSetting('business_name'), phone: getSetting('phone'), email: getSetting('email'), address: getSetting('address') },
   };
 };

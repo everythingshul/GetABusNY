@@ -100,7 +100,7 @@ function card(t){
  return `<article class="trip" data-id="${t.id}">
  <div class="hero"><div class="eyebrow2"><span>Trip ${esc(t.ref||'')}</span><span class="pill ${t.driver_status?'':'idle'}">${esc(t.driver_status?FLOW[idx][1]:'New')}</span></div>
   <div class="date">${esc(dateLong(t.depart_at))}</div><div class="time">${esc(tm(p)||'')}${t.return_at?` <span style="color:#8ea6b7;font-weight:500">&middot; returns ${esc(dateShort(t.return_at))}</span>`:''}</div>
-  ${t.purpose?`<div class="purpose">${esc(t.purpose)}</div>`:''}</div>
+  ${t.bus_label?`<div class="purpose" style="color:#c9e58a;font-weight:700">${esc(t.bus_label)}</div>`:''}${t.purpose?`<div class="purpose">${esc(t.purpose)}</div>`:''}</div>
  <div class="steps">${FLOW.map((f,i)=>`<div class="stp ${i<=idx?'done':''} ${i===idx+1?'now':''}"><i>${i<=idx?'&#10003;':''}</i>${esc(f[1])}</div>`).join('')}</div>
  <div class="fcs"><div class="fc"><small>Passengers</small><b>${t.passengers||'-'}</b></div><div class="fc"><small>Vehicle</small><b>${esc(t.vehicle||'-')}</b></div>${t.vendor?`<div class="fc" style="grid-column:1/-1"><small>Vendor</small><b>${esc(t.vendor)}</b></div>`:''}</div>
  <div class="sec"><h3>Route${list.length?` &middot; ${list.length} stops`:''}</h3>

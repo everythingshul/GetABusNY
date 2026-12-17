@@ -1,7 +1,7 @@
 // Business logic shared by public, admin, driver and bot routes.
 import { testCtx, cardFeeText, db, localDate, all, one, run, insert, update, tx, now, token, nextNumber, randomRef, nextSeq, totals, parse, getSetting, setSetting, log } from './db.js';
 import { sendEmail, emailShell, esc, money, BASE_URL, notifyOwner, sendSMS, smsRaw, smsConfigured, env } from './integrations.js';
-import { customerItinerary, finalDropoff, normItinerary, fromLegacy, summarize, itineraryText, itineraryHtml, KINDS, mapsDirUrl } from './itinerary.js';
+import { customerItinerary, finalDropoff, normItinerary, fromLegacy, summarize, itineraryText, itineraryHtml, KINDS, mapsDirUrl, cleanBuses, cleanMoreTrips, busSummary, busLabel } from './itinerary.js';
 import { quietUntil } from './zmanim.js';
 
 // ---------- time helpers (trip times are "naive" local times in the business timezone) ----------
@@ -131,6 +131,12 @@ export function quoteFromTrip(trip_id) {
 }
 function customerOf(id) { return one('SELECT * FROM customers WHERE id=?', id) || {}; }
 
+const vehicleName = (id) => one('SELECT name FROM vehicles WHERE id=?', id)?.name || '';
+/** Every extra trip on a quote, for emails: its date, buses and route. */
+export function moreTripsHtml(q) {
+  return cleanMoreTrips(q.more_trips).map((tt, n) => `<p style="margin:18px 0 4px"><b>Trip ${n + 2}${tt.title ? `: ${esc(tt.title)}` : tt.purpose ? `: ${esc(tt.purpose)}` : ''}</b></p>
+    <p style="margin:0 0 6px"><b>Depart:</b> ${fmtWhen(tt.depart_at)}${tt.return_at ? `<br><b>Return:</b> ${fmtWhen(tt.return_at)}` : ''}${tt.passengers ? `<br><b>Passengers:</b> ${tt.passengers}` : ''}${tt.buses.length ? `<br><b>Buses:</b> ${esc(busSummary(tt.buses, vehicleName))}` : ''}</p>${itineraryHtml(tt.itinerary, fmtWhen, { buses: tt.buses, nameOf: vehicleName })}`).join('');
+}
 export async function sendQuote(id, actor, { skip_email = false, skip_sms = false } = {}) {
   const q = one('SELECT * FROM quotes WHERE id=?', id);
   const c = customerOf(q.customer_id);
@@ -143,8 +149,8 @@ export async function sendQuote(id, actor, { skip_email = false, skip_sms = fals
   const qIt = normItinerary(t.itinerary?.length ? t.itinerary : fromLegacy(t));
   const html = emailShell(unsent.length ? `Updated quote ${q.number}` : `Your quote ${q.number}`,
     `<p>Hi ${esc(c.name.split(' ')[0])},</p><p>${unsent.length ? 'We updated your quote for' : `Thanks for considering ${esc(getSetting('business_name'))}. Here's your quote for`} <b>${esc(q.title || 'your trip')}</b>.</p>
-     <p><b>Depart:</b> ${fmtWhen(t.depart_at)}<br><b>Return:</b> ${fmtWhen(t.return_at)}<br><b>Passengers:</b> ${t.passengers || '-'}<br><b>Total:</b> ${money(q.total_cents)}</p>
-     ${qIt.length ? `<p style="margin-bottom:4px"><b>Your itinerary</b></p>${itineraryHtml(qIt, fmtWhen)}` : ''}
+     <p><b>Depart:</b> ${fmtWhen(t.depart_at)}<br><b>Return:</b> ${fmtWhen(t.return_at)}<br><b>Passengers:</b> ${t.passengers || '-'}${cleanBuses(t.buses).length ? `<br><b>Buses:</b> ${esc(busSummary(cleanBuses(t.buses), vehicleName))}` : ''}<br><b>Total:</b> ${money(q.total_cents)}</p>
+     ${qIt.length ? `<p style="margin-bottom:4px"><b>${cleanMoreTrips(q.more_trips).length ? 'Trip 1: ' : ''}Your itinerary</b></p>${itineraryHtml(qIt, fmtWhen, { buses: cleanBuses(t.buses), nameOf: vehicleName })}` : ''}${moreTripsHtml(q)}
      <p>The quote is good until ${q.valid_until ? fmtDate(q.valid_until) : 'further notice'}. You can review the details, accept it, and ${q.pay_full ? 'pay online' : 'pay your deposit online'}.</p>`, { label: 'View & accept quote', url: link.quote(q) });
   const r = skip_email ? { ok: true, status: 'not emailed' } : await sendEmail(c.email, `${unsent.length ? 'Updated quote' : 'Quote'} ${q.number} from ${getSetting('business_name')}`, html);
   if (unsent.length) run('UPDATE quote_revisions SET sent_at=? WHERE quote_id=? AND sent_at IS NULL', now(), id);
@@ -166,10 +172,16 @@ export function acceptQuote(id, actor = 'customer') {
     update('quotes', id, { status: 'accepted', accepted_at: now(), updated_at: now() });
     const ref = randomRef('TRIP', 'trips', 'ref');
     const linked = q.trip_id ? one('SELECT * FROM trips WHERE id=?', q.trip_id) : null; // a draft trip this quote was made from
-    const fields = { title: q.title, purpose: t.purpose, itinerary: normItinerary(t.itinerary), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle_id: t.vehicle_id, price_cents: q.total_cents, notes: t.notes };
+    const buses1 = cleanBuses(t.buses);
+    const fields = { title: q.title, purpose: t.purpose, itinerary: normItinerary(t.itinerary), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle_id: buses1[0]?.vehicle_id || t.vehicle_id, price_cents: q.total_cents, notes: t.notes, buses: buses1.length > 1 ? buses1 : [] };
     let tripId;
     if (linked && !linked.quote_id) { tripId = linked.id; update('trips', tripId, { ...fields, quote_id: id, updated_at: now() }); } // book the same trip: its driver, vendor and history stay
     else tripId = insert('trips', { ref, seq: nextSeq('trips'), customer_id: q.customer_id, quote_id: id, status: 'booked', ...fields, created_at: now(), updated_at: now() });
+    // every extra trip in the quote becomes its own trip (the price sits on the first one, the invoice covers them all)
+    const extraIds = cleanMoreTrips(q.more_trips).map((tt, n) => insert('trips', {
+      ref: randomRef('TRIP', 'trips', 'ref'), seq: nextSeq('trips'), customer_id: q.customer_id, quote_id: id, status: 'booked', title: tt.title || `${q.title || 'Trip'} (trip ${n + 2})`, purpose: tt.purpose, itinerary: tt.itinerary, pickup: tt.pickup, dropoff: tt.dropoff, stops: tt.stops,
+      depart_at: tt.depart_at, return_at: tt.return_at, passengers: tt.passengers, vehicle_id: tt.buses[0]?.vehicle_id || null, price_cents: 0, notes: tt.notes, buses: tt.buses.length > 1 ? tt.buses : [], created_at: now(), updated_at: now(),
+    }));
     const deposit = q.pay_full ? 0 : Math.round((q.total_cents * (q.deposit_pct || 0)) / 100);
     const due = localDate(addDays(new Date(), Number(getSetting('invoice_due_days')) || 7));
     const invId = insert('invoices', {
@@ -183,14 +195,14 @@ export function acceptQuote(id, actor = 'customer') {
       const win = one("SELECT * FROM rfqs WHERE request_id=? AND status='accepted'", q.request_id);
       if (win) update('trips', tripId, { vendor_id: win.vendor_id, vendor_cost_cents: win.price_cents || 0 });
     }
-    return { tripId, invId };
+    return { tripId, invId, extraIds };
   });
-  log(actor, 'quote.accepted', 'quote', id, `trip ${out.tripId}`);
-  scheduleTripFollowups(out.tripId);
+  log(actor, 'quote.accepted', 'quote', id, `trip ${out.tripId}${out.extraIds.length ? ' + ' + out.extraIds.length + ' more' : ''}`);
+  scheduleTripFollowups(out.tripId); out.extraIds.forEach((x) => scheduleTripFollowups(x));
   // The invoice is never sent automatically. It waits as a draft until staff review, edit and send it.
   scheduleTask('invoice', out.invId, 'send_invoice', `Review and send the invoice for ${q.number}`, new Date());
   notifyOwner(`Quote ${q.number} accepted`, `${customerOf(q.customer_id).name} accepted ${q.number} (${money(q.total_cents)}). The trip and a DRAFT invoice were created. Review the invoice and send it when ready.`, 'quote_accepted').catch(() => {});
-  return { trip_id: out.tripId, invoice_id: out.invId };
+  return { trip_id: out.tripId, trip_ids: [out.tripId, ...out.extraIds], invoice_id: out.invId };
 }
 
 // ---------- invoices ----------
@@ -207,10 +219,19 @@ export const biz = () => getSetting('business_name');
 export const invoiceBalance = (i) => Math.max(0, i.total_cents - i.amount_paid_cents);
 
 /** The trip's full itinerary, every pickup, stop and drop-off, for the invoice email. */
+/** The trips an invoice covers: every trip of its quote (the first one first), or its own trip. */
+export function invoiceTrips(i) {
+  const rows = i.quote_id ? all('SELECT * FROM trips WHERE quote_id=? ORDER BY id', i.quote_id) : [];
+  if (i.trip_id && !rows.some((t) => t.id === i.trip_id)) { const t = one('SELECT * FROM trips WHERE id=?', i.trip_id); if (t) rows.unshift(t); }
+  return rows;
+}
 function invoiceStopsHtml(i) {
-  const t = i.trip_id ? one('SELECT itinerary FROM trips WHERE id=?', i.trip_id) : null;
-  const it = t ? normItinerary(parse(t.itinerary, [])) : [];
-  return it.length ? `<p style="margin-bottom:4px"><b>Itinerary</b></p>${itineraryHtml(it, fmtWhen)}` : '';
+  const trips = invoiceTrips(i), multi = trips.length > 1;
+  return trips.map((t, n) => {
+    const it = normItinerary(parse(t.itinerary, [])); if (!it.length) return '';
+    const buses = cleanBuses(t.buses);
+    return `<p style="margin:${n ? 18 : 0}px 0 4px"><b>${multi ? `Trip ${n + 1}${n && t.title ? ': ' + esc(String(t.title).replace(/ \(trip \d+\)$/, '')) : ''}` : 'Itinerary'}</b></p>${buses.length > 1 ? `<p style="margin:0 0 4px"><b>Buses:</b> ${esc(busSummary(buses, vehicleName))}</p>` : ''}${itineraryHtml(it, fmtWhen, { buses, nameOf: vehicleName })}`;
+  }).join('');
 }
 export async function sendInvoice(id, actor, { skip_email = false } = {}) {
   recalcInvoice(id);
@@ -303,8 +324,34 @@ export function tripDriverLink(trip_id) {
   return `${BASE_URL()}/t/${tok}`;
 }
 /** Text the driver the trip (with the vendor's name) and their link for it. The customer's details only appear behind the link, inside the unlock window. */
-export async function textDriverTrip(trip_id) {
+/** The private link for one bus of a multi-bus trip. A bus keeps its link while its driver stays the same. */
+export function busDriverLink(trip_id, bus_id) {
+  const t = one('SELECT buses FROM trips WHERE id=?', trip_id); if (!t) return null;
+  const buses = cleanBuses(t.buses), b = buses.find((x) => x.id === bus_id); if (!b) return null;
+  if (!b.driver_token) { b.driver_token = token(24); db.prepare('UPDATE trips SET buses=? WHERE id=?').run(JSON.stringify(buses), trip_id); } // direct write so the link exists even while testing
+  return `${BASE_URL()}/t/${b.driver_token}`;
+}
+/** Text every driver on a multi-bus trip (or only some buses): their stops, their vehicle, their vendor, their own link. */
+async function textBusDrivers(trip_id, only) {
+  const t = tripDetail(trip_id), buses = cleanBuses(one('SELECT buses FROM trips WHERE id=?', trip_id)?.buses);
+  const out = [], all0 = normItinerary(t.itinerary).filter((x) => x.kind !== 'start' && x.kind !== 'end');
+  for (let n = 0; n < buses.length; n++) {
+    const b = buses[n]; if (!b.driver_id || (only && !only.includes(b.id))) continue;
+    const d = one('SELECT * FROM drivers WHERE id=?', b.driver_id); if (!d?.phone) { out.push({ ok: false, error: `${d?.name || 'A driver'} has no phone number` }); continue; }
+    const mine = all0.filter((x) => !x.bus_ids?.length || x.bus_ids.includes(b.id));
+    const first = mine.find((x) => x.kind === 'pickup'), last = customerItinerary(normItinerary(mine)).filter((x) => x.kind === 'final')[0];
+    const vendor = (b.vendor_id ? one('SELECT name FROM vendors WHERE id=?', b.vendor_id)?.name : '') || (t.vendor_id ? one('SELECT name FROM vendors WHERE id=?', t.vendor_id)?.name : '');
+    const veh = b.vehicle_id ? vehicleName(b.vehicle_id) : '';
+    const lines = [`${getSetting('business_name')}: trip for ${String(d.name).split(' ')[0]}`, `${b.label || `Bus ${n + 1}`} of ${buses.length}${veh ? ` (${veh})` : ''}`, fmtWhen(t.depart_at), vendor ? `Vendor: ${vendor}` : '', first?.address ? `Pickup: ${first.address}` : '', last?.address ? `Final drop-off: ${last.address}` : '', mine.length > 2 ? `${mine.length} stops in all` : '', 'Open your trip, call and update status:', busDriverLink(trip_id, b.id)].filter(Boolean);
+    out.push(await sendSMS(d.phone, lines.join('\n'), { kind: 'driver_trip', trip_id }));
+    log('admin', 'trip.driver_texted', 'trip', trip_id, `${d.name} (${b.label || `Bus ${n + 1}`})`);
+  }
+  if (!out.length) throw Object.assign(new Error('Assign a driver to a bus first.'), { status: 400 });
+  return out.find((r) => !r.ok) || out[0];
+}
+export async function textDriverTrip(trip_id, { bus_ids } = {}) {
   const t = tripDetail(trip_id); if (!t) throw Object.assign(new Error('Trip not found'), { status: 404 });
+  if (cleanBuses(one('SELECT buses FROM trips WHERE id=?', trip_id)?.buses).length > 1) return textBusDrivers(trip_id, bus_ids);
   if (!t.driver) throw Object.assign(new Error('Assign a driver to this trip first.'), { status: 400 });
   const d = one('SELECT * FROM drivers WHERE id=?', t.driver_id);
   if (!d.phone) throw Object.assign(new Error(`${d.name} has no phone number. Add one on the Drivers page.`), { status: 400 });
@@ -371,8 +418,8 @@ export async function sendRFQs({ request_id, trip_id, quote_id, vendor_ids, mess
     const q = one('SELECT * FROM quotes WHERE id=?', quote_id); if (!q) throw Object.assign(new Error('Quote not found'), { status: 404 });
     let d = parse(q.trip, {}); if (edits) d = applyEdits(d, edits);
     request_id = request_id || q.request_id || null;
-    snap = { purpose: d.purpose, itinerary: normItinerary(d.itinerary?.length ? d.itinerary : fromLegacy(d)), pickup: d.pickup, dropoff: d.dropoff, stops: d.stops, depart_at: d.depart_at, return_at: d.return_at, passengers: d.passengers, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : undefined, notes: d.notes };
-  } else if (trip_id) { const t = one('SELECT * FROM trips WHERE id=?', trip_id); snap = { purpose: t.purpose, itinerary: normItinerary(parse(t.itinerary, [])), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle: one('SELECT name FROM vehicles WHERE id=?', t.vehicle_id)?.name, notes: t.notes }; }
+    snap = { purpose: d.purpose, itinerary: normItinerary(d.itinerary?.length ? d.itinerary : fromLegacy(d)), pickup: d.pickup, dropoff: d.dropoff, stops: d.stops, depart_at: d.depart_at, return_at: d.return_at, passengers: d.passengers, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : undefined, notes: d.notes, buses: cleanBuses(d.buses), more_trips: cleanMoreTrips(q.more_trips) };
+  } else if (trip_id) { const t = one('SELECT * FROM trips WHERE id=?', trip_id); snap = { buses: cleanBuses(t.buses), purpose: t.purpose, itinerary: normItinerary(parse(t.itinerary, [])), pickup: t.pickup, dropoff: t.dropoff, stops: t.stops, depart_at: t.depart_at, return_at: t.return_at, passengers: t.passengers, vehicle: one('SELECT name FROM vehicles WHERE id=?', t.vehicle_id)?.name, notes: t.notes }; }
   else { const r = one('SELECT * FROM requests WHERE id=?', request_id); let d = parse(r.details, {});
     if (edits && request_id) { d = applyEdits(d, edits); if (save_to_request) saveRevision(r, d); } snap = { purpose: d.purpose, itinerary: normItinerary(d.itinerary), pickup: d.pickup, dropoff: d.dropoff, stops: d.stops, depart_at: d.depart_at, return_at: d.return_at, passengers: d.passengers, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : d.vehicle_pref, notes: d.comments }; }
   if (edits && trip_id) { const d = applyEdits({}, edits); snap = { ...snap, purpose: d.purpose, passengers: d.passengers, depart_at: d.depart_at, return_at: d.return_at, itinerary: d.itinerary || snap.itinerary, pickup: d.pickup ?? snap.pickup, dropoff: d.dropoff ?? snap.dropoff, stops: d.stops ?? snap.stops, vehicle: d.vehicle_id ? one('SELECT name FROM vehicles WHERE id=?', d.vehicle_id)?.name : snap.vehicle, notes: d.comments || snap.notes }; }
@@ -387,8 +434,8 @@ export async function sendRFQs({ request_id, trip_id, quote_id, vendor_ids, mess
     if (v.email) {
       res = await sendEmail(v.email, `Quote request ${ref}: ${snap.passengers || '?'} pax, ${fmtWhen(snap.depart_at)}`, emailShell(`Can you quote this trip?`,
         `<p>Hi ${esc(v.contact_name || v.name)},</p><p>We have a trip and would like your best price.</p>
-         <p>${snap.purpose ? `<b>Trip:</b> ${esc(snap.purpose)}<br>` : ''}<b>Depart:</b> ${fmtWhen(snap.depart_at)}<br><b>Return:</b> ${fmtWhen(snap.return_at)}<br><b>Passengers:</b> ${snap.passengers || '-'}<br><b>Vehicle wanted:</b> ${esc(snap.vehicle || 'Any suitable')}</p>
-         <p style="margin-bottom:4px"><b>Itinerary</b></p>${itineraryHtml((snap.itinerary?.length ? snap.itinerary : fromLegacy(snap)), fmtWhen)}
+         <p>${snap.purpose ? `<b>Trip:</b> ${esc(snap.purpose)}<br>` : ''}<b>Depart:</b> ${fmtWhen(snap.depart_at)}<br><b>Return:</b> ${fmtWhen(snap.return_at)}<br><b>Passengers:</b> ${snap.passengers || '-'}<br>${cleanBuses(snap.buses).length ? `<b>Buses needed:</b> ${esc(busSummary(cleanBuses(snap.buses), vehicleName))}` : `<b>Vehicle wanted:</b> ${esc(snap.vehicle || 'Any suitable')}`}</p>
+         <p style="margin-bottom:4px"><b>${(snap.more_trips || []).length ? 'Trip 1: ' : ''}Itinerary</b></p>${itineraryHtml((snap.itinerary?.length ? snap.itinerary : fromLegacy(snap)), fmtWhen, { buses: cleanBuses(snap.buses), nameOf: vehicleName })}${moreTripsHtml({ more_trips: snap.more_trips || [] })}
          ${message ? `<p>${esc(message)}</p>` : ''}<p>You can reply to this email with your price, or use the link below to type your price and notes. No login is needed. If you cannot do this trip, a quick note saying so helps us plan.</p>`, { label: 'Send my price', url: `${(process.env.BASE_URL || '').replace(/\/$/, '')}/r/${r.token}` }));
     }
     if (getSetting('fu_enabled') === '1') { const h = Number(getSetting('fu_rfq_hours')); if (h) scheduleAuto('rfq', id, 'rfq_nudge', addHours(new Date(), h)); }
@@ -407,7 +454,7 @@ function saveRevision(r, d) {
 
 function rfqTrip(r) {
   let tripId = r.trip_id;
-  if (!tripId && r.quote_id) tripId = one('SELECT id FROM trips WHERE quote_id=? ORDER BY id DESC', r.quote_id)?.id;
+  if (!tripId && r.quote_id) tripId = one('SELECT id FROM trips WHERE quote_id=? ORDER BY id', r.quote_id)?.id;
   if (!tripId && r.request_id) tripId = one('SELECT t.id FROM trips t JOIN quotes q ON q.id=t.quote_id WHERE q.request_id=? ORDER BY t.id DESC', r.request_id)?.id;
   return tripId ? one('SELECT * FROM trips WHERE id=?', tripId) : null;
 }

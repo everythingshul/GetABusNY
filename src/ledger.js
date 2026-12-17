@@ -2,10 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { customerItinerary, normItinerary, KINDS } from './itinerary.js';
+import { cleanBuses, busSummary, customerItinerary, normItinerary, KINDS } from './itinerary.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { all, one, run, insert, update, now, token, randomRef, nextSeq, totals, parse, getSetting, localDate, log, cardFeeText } from './db.js';
-import { recalcInvoice, recordPayment, sendInvoice, textCustomer, ensureCustomer, link, invoiceBalance, fmtDate } from './services.js';
+import { invoiceTrips, recalcInvoice, recordPayment, sendInvoice, textCustomer, ensureCustomer, link, invoiceBalance, fmtDate } from './services.js';
 import { chargeInvoice } from './cards.js';
 
 const DIR = path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'ledger');
@@ -194,16 +194,22 @@ export async function invoicePdf(invoice_id) {
   y -= 4; page.drawRectangle({ x: 330, y: y - 8, width: R - 330, height: 26, color: pale }); t('Balance due', { x: 340, f: bold, at: y - 1 }); t(usd(invoiceBalance(i)), { x: R - 10, right: true, size: 13, f: bold, at: y - 2 }); y -= 22;
   y = Math.min(y, leftEnd) - 12;
 
-  // trip
-  if (trip || stops.length) {
-    const rows = []; const meta = [trip?.purpose, trip?.depart_at ? `Departs ${fmtDate(String(trip.depart_at).slice(0, 10))} ${String(trip.depart_at).slice(11, 16)}` : '', trip?.passengers ? `${trip.passengers} passengers` : ''].filter(Boolean).join('   |   ');
+  // trips: one box each, so a quote with several trips shows them all, with their buses
+  const tripsOnInvoice = invoiceTrips(i);
+  const vnm = (id) => one('SELECT name FROM vehicles WHERE id=?', id)?.name || '';
+  tripsOnInvoice.forEach((tr, n) => {
+    const stops2 = customerItinerary(normItinerary(parse(tr.itinerary, []))), buses = cleanBuses(tr.buses), mixed = new Set(buses.map((b) => vnm(b.vehicle_id))).size > 1;
+    const bl = (id) => { const k = buses.findIndex((b) => b.id === id); return k < 0 ? '' : (buses[k].label || `Bus ${k + 1}`) + (mixed && vnm(buses[k].vehicle_id) ? ` (${vnm(buses[k].vehicle_id)})` : ''); };
+    const rows = []; const meta = [tr.purpose, tr.depart_at ? `Departs ${fmtDate(String(tr.depart_at).slice(0, 10))} ${String(tr.depart_at).slice(11, 16)}` : '', tr.passengers ? `${tr.passengers} passengers` : ''].filter(Boolean).join('   |   ');
     if (meta) rows.push({ txt: meta, bold: true });
-    stops.forEach((x, n) => rows.push({ txt: `${n + 1}.  ${x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind] || 'Stop'}: ${x.address}${x.time ? `   (${fmtDate(String(x.time).slice(0, 10))} ${String(x.time).slice(11, 16)})` : ''}${x.wait_min ? `   wait ${x.wait_min} min` : ''}` }));
+    if (buses.length > 1) rows.push({ txt: `Buses: ${busSummary(buses, vnm)}`, bold: true });
+    stops2.forEach((x, k) => rows.push({ txt: `${k + 1}.  ${x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind] || 'Stop'}: ${x.address}${x.time ? `   (${fmtDate(String(x.time).slice(0, 10))} ${String(x.time).slice(11, 16)})` : ''}${x.wait_min ? `   wait ${x.wait_min} min` : ''}${buses.length > 1 && x.bus_ids?.length ? `   served by ${x.bus_ids.map(bl).filter(Boolean).join(', ')}` : ''}` }));
+    if (!rows.length) return;
     const lines = rows.flatMap((r) => wrap(r.txt, 9.5, R - L - 28).map((w, k) => ({ w, bold: r.bold && k === 0 })));
     const h = lines.length * 13 + 30; need(h + 10);
     page.drawRectangle({ x: L, y: y - h + 12, width: R - L, height: h, color: pale }); page.drawRectangle({ x: L, y: y - h + 12, width: 3, height: h, color: lime });
-    t('TRIP DETAILS', { x: L + 14, size: 8.5, f: bold, color: grey }); y -= 15; for (const ln of lines) { t(ln.w, { x: L + 14, size: 9.5, f: ln.bold ? bold : font }); y -= 13; } y -= 22;
-  }
+    t(tripsOnInvoice.length > 1 ? `TRIP ${n + 1} OF ${tripsOnInvoice.length}${n && tr.title ? ': ' + String(tr.title).replace(/ \(trip \d+\)$/, '').toUpperCase() : ''}` : 'TRIP DETAILS', { x: L + 14, size: 8.5, f: bold, color: grey }); y -= 15; for (const ln of lines) { t(ln.w, { x: L + 14, size: 9.5, f: ln.bold ? bold : font }); y -= 13; } y -= 22;
+  });
 
   // items table
   const cQty = 380, cRate = 470;

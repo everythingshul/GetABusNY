@@ -591,11 +591,75 @@ const tripScalars = () => [
   { k: 'purpose', l: 'Trip purpose', t: 'select', o: purposeOpts() }, { k: 'passengers', l: 'Passengers', t: 'number' },
   { k: 'depart_at', l: 'Departure', t: 'datetime' }, { k: 'return_at', l: 'Return', t: 'datetime' }, { k: 'vehicle_id', l: 'Vehicle', t: 'select', o: vehOpts() },
 ];
-const routeBlock = `<div class="fsec">Route, every start, pickup, stop and drop-off, in order</div><div id="itn_box"></div><div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button type="button" class="btn sm" id="rt_est">Estimate drive time</button><button type="button" class="btn sm" id="rt_lines">Add pricing lines from route</button><span class="hint" id="rt_out">Pricing is always entered by you. These only create empty lines to fill in.</span></div><div id="rt_res" style="margin-top:10px"></div><div id="zm" style="margin-top:12px"></div>`;
+
+// ---------- buses: several per trip, which stops each serves, and extra trips in one quote ----------
+const vehOf = (id) => S.L.vehicles.find((v) => String(v.id) === String(id));
+const vehLabel = (id) => { const v = vehOf(id); return v ? v.name : ''; };
+const busGroups = (buses) => { const m = new Map(); for (const b of buses) { const n = vehLabel(b.vehicle_id) || 'Bus (type to be confirmed)'; m.set(n, (m.get(n) || 0) + 1); } return [...m].map(([name, count]) => ({ name, count })); };
+// assign: also pick a driver, vendor and cost for each bus (used on a booked trip)
+function busesPanel(host, { value = [], onChange = () => {}, assign = false, onPricing = null, title = 'Buses on this trip' } = {}) {
+  let buses = (value || []).map((b) => ({ ...b }));
+  const nextId = () => { const ids = new Set(buses.map((b) => b.id)); let n = buses.length + 1; while (ids.has('b' + n)) n++; return 'b' + n; };
+  const vopts = (sel) => `<option value="">Type to be confirmed</option>${S.L.vehicles.filter((v) => v.active || String(v.id) === String(sel)).map((v) => `<option value="${v.id}" ${String(v.id) === String(sel) ? 'selected' : ''}>${esc(v.name)}${v.capacity ? ` (${v.capacity})` : ''}</option>`).join('')}`;
+  const dopts = (sel) => `<option value="">No driver yet</option>${S.L.drivers.filter((d) => d.active || String(d.id) === String(sel)).map((d) => `<option value="${d.id}" ${String(d.id) === String(sel) ? 'selected' : ''}>${esc(d.name)}${d.vendor_name ? '  (' + esc(d.vendor_name) + ')' : ''}</option>`).join('')}`;
+  const nopts = (sel) => `<option value="">No vendor</option>${S.L.vendors.filter((v) => v.active || String(v.id) === String(sel)).map((v) => `<option value="${v.id}" ${String(v.id) === String(sel) ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}`;
+  const sum = () => (buses.length ? busGroups(buses).map((g) => `${g.count} x ${esc(g.name)}`).join(', ') : 'No buses listed. Add them below, for example 5 x your full-size coach.');
+  function draw() {
+    host.innerHTML = `<div class="busbox"><div class="fsec" style="margin:0 0 6px">${esc(title)}</div><div class="bussum" id="bsum">${sum()}</div>
+      <div class="busadd">Add <input type="number" class="bn" min="1" max="30" value="1" aria-label="How many"> &times; <select class="bv" aria-label="Vehicle type">${vopts('')}</select> <button type="button" class="btn sm primary" data-addbus>Add</button>${onPricing && buses.length ? ' <button type="button" class="btn sm" data-pricing>Add pricing lines for these buses</button>' : ''}</div>
+      ${buses.length ? `<details class="busdet" ${assign || buses.length <= 3 ? 'open' : ''}><summary>Each bus (${buses.length})</summary><div class="buslist">${buses.map((b, i) => `<div class="busrow ${assign ? 'asg' : ''}" data-i="${i}"><span class="bnum">${i + 1}</span><input data-f="label" placeholder="Bus ${i + 1}" value="${esc(b.label || '')}" aria-label="Name of bus ${i + 1}"><select data-f="vehicle_id" aria-label="Type of bus ${i + 1}">${vopts(b.vehicle_id)}</select>${assign ? `<select data-f="driver_id" aria-label="Driver of bus ${i + 1}">${dopts(b.driver_id)}</select><select data-f="vendor_id" aria-label="Vendor of bus ${i + 1}">${nopts(b.vendor_id)}</select><input data-f="cost" type="number" step="0.01" min="0" placeholder="Vendor cost $" value="${b.vendor_cost_cents ? c2d(b.vendor_cost_cents) : ''}" aria-label="Vendor cost of bus ${i + 1}">` : ''}<button type="button" class="btn sm danger" data-rm aria-label="Remove bus ${i + 1}">&times;</button></div>`).join('')}</div></details>` : ''}</div>`;
+  }
+  host.addEventListener('click', (e) => {
+    if (e.target.closest('[data-addbus]')) {
+      const n = Math.max(1, Math.min(30, parseInt($('.bn', host).value, 10) || 1)), v = $('.bv', host).value;
+      for (let k = 0; k < n && buses.length < 40; k++) buses.push({ id: nextId(), vehicle_id: v ? Number(v) : null });
+      draw(); onChange(); return;
+    }
+    const rm = e.target.closest('[data-rm]'); if (rm) { buses.splice(+rm.closest('.busrow').dataset.i, 1); draw(); onChange(); return; }
+    if (e.target.closest('[data-pricing]')) onPricing?.(busGroups(buses));
+  });
+  host.addEventListener('input', (e) => { const el = e.target.closest('.busrow [data-f]'); if (!el || el.tagName === 'SELECT') return; const b = buses[+el.closest('.busrow').dataset.i], f = el.dataset.f; if (f === 'label') b.label = el.value.trim() || undefined; else if (f === 'cost') b.vendor_cost_cents = d2c(el.value) || undefined; onChange(); });
+  host.addEventListener('change', (e) => { const el = e.target.closest('.busrow select[data-f]'); if (!el) return; const b = buses[+el.closest('.busrow').dataset.i], f = el.dataset.f; b[f] = el.value ? Number(el.value) : undefined; if (f === 'vehicle_id') { b.vehicle_id = b.vehicle_id || null; $('#bsum', host).innerHTML = sum(); } onChange(); });
+  draw();
+  return { get: () => buses.map((b) => ({ ...b })), set: (arr) => { buses = (arr || []).map((b) => ({ ...b })); draw(); onChange(); } };
+}
+// Extra trips in one quote: each has its own dates, route and buses.
+function moreTripsUI(host, { value = [], onChange = () => {}, main = () => null, onPricing = null } = {}) {
+  const items = [];
+  host.innerHTML = `<div class="mtlist"></div><div class="mtadd"><button type="button" class="btn sm primary" data-mtnew>+ Add another trip to this quote</button> <button type="button" class="btn sm" data-mtdup>Copy trip 1 as a new trip</button></div>`;
+  const list = $('.mtlist', host);
+  const num = () => items.forEach((it, n) => { $('.mtn', it.box).textContent = `Trip ${n + 2}`; });
+  function add(tr = {}) {
+    const box = document.createElement('section'); box.className = 'mtrip';
+    box.innerHTML = `<div class="mthead"><b class="mtn"></b><input data-t="title" placeholder="Name this trip (optional), e.g. Return on Sunday" value="${esc(tr.title || '')}"><button type="button" class="btn sm" data-mtfold>Hide</button><button type="button" class="btn sm danger" data-mtrm>Remove trip</button></div>
+      <div class="mtbody"><div class="fgrid"><label>Trip purpose<select data-t="purpose">${purposeOpts().map(([k, l]) => `<option value="${esc(k)}" ${k === (tr.purpose || '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label><label>Passengers<input type="number" min="0" data-t="passengers" value="${tr.passengers || ''}"></label>
+      <label>Departure<input type="datetime-local" data-t="depart_at" value="${esc((tr.depart_at || '').slice(0, 16))}"></label><label>Return<input type="datetime-local" data-t="return_at" value="${esc((tr.return_at || '').slice(0, 16))}"></label></div>
+      <div class="mtbus"></div><div class="fsec" style="margin-top:12px">Route for this trip</div><div class="mtitn"></div>
+      <label style="margin-top:10px">Trip notes (shared with driver and vendors)<textarea data-t="notes" rows="2">${esc(tr.notes || '')}</textarea></label></div>`;
+    list.append(box);
+    const it = { box }; items.push(it);
+    it.bp = busesPanel($('.mtbus', box), { value: tr.buses || [], onChange: () => { it.ed?.refreshBuses(); onChange(); }, onPricing: onPricing ? (g) => onPricing(g, items.indexOf(it) + 2) : null, title: 'Buses on this trip' });
+    it.ed = itineraryEditor($('.mtitn', box), { staff: true, value: tr.itinerary || [], buses: () => it.bp.get().map((b) => ({ ...b, type: vehLabel(b.vehicle_id) })) });
+    it.ed.onChange(onChange); it.ed.refreshBuses();
+    box.addEventListener('input', (e) => { if (e.target.closest('[data-t]')) onChange(); });
+    box.addEventListener('click', (e) => {
+      if (e.target.closest('[data-mtrm]')) { if (!confirm('Remove this trip from the quote?')) return; items.splice(items.indexOf(it), 1); box.remove(); num(); onChange(); }
+      const f = e.target.closest('[data-mtfold]'); if (f) { const b = $('.mtbody', box); b.hidden = !b.hidden; f.textContent = b.hidden ? 'Show' : 'Hide'; }
+    });
+    num(); return it;
+  }
+  (Array.isArray(value) ? value : []).forEach((t) => add(t));
+  host.addEventListener('click', (e) => {
+    if (e.target.closest('[data-mtnew]')) { add({}); onChange(); }
+    if (e.target.closest('[data-mtdup]')) { const m = main(); if (!m) return; add({ ...m, title: '' }); onChange(); toast('Copied. Change the date, route or buses for the new trip.'); }
+  });
+  return { get: () => items.map((it) => { const o = { itinerary: it.ed.get(), buses: it.bp.get() }; $$('[data-t]', it.box).forEach((el) => { const k = el.dataset.t; o[k] = el.type === 'number' ? (el.value === '' ? null : Number(el.value)) : el.value; }); return o; }) };
+}
+const routeBlock = `<div id="bus_box"></div><div class="fsec">Route, every start, pickup, stop and drop-off, in order</div><div id="itn_box"></div><div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button type="button" class="btn sm" id="rt_est">Estimate drive time</button><button type="button" class="btn sm" id="rt_lines">Add pricing lines from route</button><span class="hint" id="rt_out">Pricing is always entered by you. These only create empty lines to fill in.</span></div><div id="rt_res" style="margin-top:10px"></div><div id="zm" style="margin-top:12px"></div>`;
 async function quoteModal(id, preset = {}) {
   const q = id ? await GET('/quotes/' + id) : { items: '[]', tax_rate: Number(S.settings?.tax_rate) || 0, deposit_pct: Number(S.settings?.deposit_pct) || 50, status: 'draft', trip: '{}', valid_until: new Date(Date.now() + (Number(S.settings?.quote_valid_days) || 7) * 864e5).toISOString().slice(0, 10), ...preset };
   const trip = J(q.trip); const items = J(q.items); const tf = tripScalars();
-  const F = [{ k: 'customer_id', l: 'Customer', t: 'select', o: custOpts(), req: 1 }, { k: 'title', l: 'Title', help: 'Shown to the customer, e.g. "Camp Sample visiting day"' }, { sec: 'Trip' }, ...tf, { k: '_r', t: 'custom', html: routeBlock }, { k: 'tnotes', l: 'Trip notes (shared with driver & vendors)', t: 'textarea', full: 1, def: trip.notes }, { sec: 'Pricing (you enter every price)' }];
+  const F = [{ k: 'customer_id', l: 'Customer', t: 'select', o: custOpts(), req: 1 }, { k: 'title', l: 'Title', help: 'Shown to the customer, e.g. "Camp Sample visiting day"' }, { sec: 'Trip' }, ...tf, { k: '_r', t: 'custom', html: routeBlock }, { k: 'tnotes', l: 'Trip notes (shared with driver & vendors)', t: 'textarea', full: 1, def: trip.notes }, { k: '_mt', t: 'custom', html: '<div class="fsec" style="margin-top:18px">More trips in this quote</div><p class="hint" style="margin:0 0 8px">Add a second trip (a return, another day, another group) with its own route and buses. The customer sees them all in one quote and gets one invoice.</p><div id="more_box"></div>' }, { sec: 'Pricing (you enter every price)' }];
   const resend = ['sent', 'declined', 'expired'].includes(q.status);
   const F2 = [...(resend ? [{ k: 'revision_note', l: 'Reason for this change (optional, goes in the history)', full: 1 }] : []), { k: 'tax_rate', l: 'Tax %', t: 'number', step: 0.001 }, { k: 'deposit_pct', l: 'Deposit % due to book', t: 'number', step: 1 }, { k: 'valid_until', l: 'Valid until', t: 'date' }, { k: 'notes', l: 'Note to customer (shown on quote)', t: 'textarea', full: 1 }, { k: 'pay_full', l: 'Payment in full to book (no deposit option)', t: 'check', full: 1 }, { k: 'sig_waived', l: 'Signature override: the customer does not need to sign, they only click Accept', t: 'check', full: 1 }];
   const accepted = id && q.status === 'accepted'; const locked = false;
@@ -604,19 +668,25 @@ async function quoteModal(id, preset = {}) {
     body: `<div style="margin-bottom:10px">${id ? badge(q.status) + (q.viewed_at ? ` <span class="mut sm">viewed ${ago(q.viewed_at)}</span>` : '') : ''} <button class="link sm" id="newcust" type="button">+ new customer</button></div>${formHTML(F, { ...q, ...trip })}${itemsEditor(items, q.tax_rate)}<div style="margin-top:14px">${formHTML(F2, q)}</div>${ccBlock(q)}${id ? '<div class="fsec" style="margin-top:18px">Revision history</div><div id="revhist" class="mut">Loading...</div>' : ''}`,
     footer: `${id ? button('Move to trash', 'danger', 'id="del"') : ''}${id ? button('Vendor prices', '', 'id="qrfq"') : ''}${id ? button('Duplicate', '', 'id="dup"') : ''}${id ? button('Copy customer link', '', 'id="lnk"') : ''}<span class="sp"></span>${id && !accepted ? button('Mark accepted', '', 'id="acc"') : ''}${accepted ? '<span class="mut sm">Accepted. Saving here changes the quote only, not the trip or invoice already made.</span>' : ''}${button('Save', '', 'id="save"')}${accepted ? '' : button(q.status === 'sent' ? 'Re-send' : 'Send to customer', 'primary', 'id="send"')}`,
     onMount(ov, close) {
-      const ed = itineraryEditor($('#itn_box', ov), { staff: true, value: legacyItin(trip) });
+      let ed;
+      const busP = busesPanel($('#bus_box', ov), { value: Array.isArray(trip.buses) ? trip.buses : [], onChange: () => ed?.refreshBuses(), onPricing: (g) => addBusLines(g, 1) });
+      ed = itineraryEditor($('#itn_box', ov), { staff: true, value: legacyItin(trip), buses: () => busP.get().map((b) => ({ ...b, type: vehLabel(b.vehicle_id) })) }); ed.refreshBuses();
+      const addBusLines = (groups, n) => { const cur = readItems(ov), have = new Set(cur.map((x) => x.desc)), pre = n > 1 || (mt?.get().length) ? `Trip ${n}: ` : ''; const add = groups.map((g) => ({ desc: `${pre}${g.count} x ${g.name}`, qty: g.count, unit_cents: 0 })).filter((l) => !have.has(l.desc)); if (!add.length) return toast('Those lines are already there'); $('#items tbody', ov).insertAdjacentHTML('beforeend', add.map(itemRowHTML).join('')); calc(); toast('Lines added. Enter the price for one bus on each.'); };
+      let mt; let calc;
+      mt = moreTripsUI($('#more_box', ov), { value: [].concat(Array.isArray(J(q.more_trips)) ? J(q.more_trips) : []), main: () => ({ purpose: $('#f_purpose', ov).value, passengers: $('#f_passengers', ov).value, depart_at: $('#f_depart_at', ov).value, return_at: $('#f_return_at', ov).value, itinerary: ed.get(), buses: busP.get() }), onPricing: (g, n) => addBusLines(g, n) });
       const zm = wireZmanim(ov, ed, { depart: () => $('#f_depart_at', ov).value, ret: () => $('#f_return_at', ov).value });
       if (id) GET(`/quotes/${id}/revisions`).then((rv) => { $('#revhist', ov).innerHTML = rv.length ? rv.map((r) => `<div class="rev"><b>Revision ${r.revision}</b> <span class="mut sm">${esc(fmt(r.changed_at))} by ${esc(r.changed_by)}</span>${r.reason ? `<div>${esc(r.reason)}</div>` : ''}<ul>${r.changes.map((c) => `<li>${esc(c.label)}${c.from || c.to ? `: ${c.from ? esc(c.from) : ''}${c.from && c.to ? ' to ' : ''}${c.to ? esc(c.to) : ''}` : ''}</li>`).join('')}</ul></div>`).join('') : 'No changes since it was first sent.'; }).catch(() => {});
       wireCc(ov);
-      const calc = wireItems(ov, () => $('#f_tax_rate', ov).value);
+      calc = wireItems(ov, () => $('#f_tax_rate', ov).value);
       wireRouteTools(ov, ed, { vehicle: () => $('#f_vehicle_id', ov).value, depart: () => $('#f_depart_at', ov).value, purpose: () => $('#f_purpose', ov).value, onLines: (lines) => { const cur = readItems(ov); const have = new Set(cur.map((x) => x.desc)); const add = lines.filter((l) => !have.has(l.desc)); $('#items tbody', ov).insertAdjacentHTML('beforeend', add.map(itemRowHTML).join('')); calc(); } });
       $('#f_tax_rate', ov).addEventListener('input', () => $('#items', ov).dispatchEvent(new Event('input')));
       $('#newcust', ov).onclick = () => customerModal(null, async () => { await lookups(); });
       const collect = () => {
         const o = readForm([...F, ...F2], ov); if (!o.customer_id) { toast('Select a customer', true); return null; }
         if (!zm.confirmBad()) return null;
-        const t = { notes: o.tnotes, purpose: o.purpose, passengers: o.passengers, depart_at: o.depart_at, return_at: o.return_at, vehicle_id: Number(o.vehicle_id) || null, itinerary: ed.get() };
-        return { ...readCc(ov), sig_waived: o.sig_waived, pay_full: o.pay_full, customer_id: Number(o.customer_id), title: o.title, tax_rate: o.tax_rate, deposit_pct: o.deposit_pct, valid_until: o.valid_until, notes: o.notes, items: readItems(ov), trip: t, revision_note: o.revision_note };
+        const buses = busP.get();
+        const t = { notes: o.tnotes, purpose: o.purpose, passengers: o.passengers, depart_at: o.depart_at, return_at: o.return_at, vehicle_id: buses[0]?.vehicle_id || Number(o.vehicle_id) || null, itinerary: ed.get(), buses };
+        return { more_trips: mt.get(), ...readCc(ov), sig_waived: o.sig_waived, pay_full: o.pay_full, customer_id: Number(o.customer_id), title: o.title, tax_rate: o.tax_rate, deposit_pct: o.deposit_pct, valid_until: o.valid_until, notes: o.notes, items: readItems(ov), trip: t, revision_note: o.revision_note };
       };
       const save = async () => { const body = collect(); if (!body) return null; if (id) { await PUT('/quotes/' + id, body); return id; } const r = await POST('/quotes', { ...body, request_id: preset.request_id }); return r.id; };
       $('#save', ov)?.addEventListener('click', () => guard(async () => { if (await save()) { close(); reload(); } }, 'Saved'));
@@ -666,7 +736,12 @@ async function tripModal(id) {
     <div class="fsec">Driver timeline</div><div class="tl">${t.events.length ? t.events.map((e) => `<div><b>${esc(e.status.replace('_', ' '))}</b> <span class="mut sm">${fmt(e.at)}</span>${e.note ? `<br>${esc(e.note)}` : ''}</div>`).join('') : '<span class="mut">No driver updates yet.</span>'}</div>` : ''}`,
     footer: `${id ? button('Move to trash', 'danger', 'id="trash"') : ''}<span class="sp"></span>${id ? (t.quote_id ? '' : button('Create quote', '', 'id="mkquote"')) + button('Text driver', '', 'id="txtdrv"') + button('Send driver info', '', 'id="drvinfo"') + button('Email confirmation', '', 'id="conf"') + button('Request Google review', '', 'id="rev"') + button('Vendor prices', '', 'id="rfq"') + button('Create invoice', '', 'id="inv"') : ''}${button('Save', 'primary', 'id="save"')}`,
     onMount(ov, close) {
-      const ed = itineraryEditor($('#itn_box', ov), { staff: true, value: legacyItin(t) });
+      // buses: one entry per bus, each with its own driver, vendor and cost. One bus uses the plain fields below.
+      let ed;
+      const seed = (() => { let b = J(t.buses); if (!Array.isArray(b)) b = []; if (!b.length && (t.vehicle_id || t.driver_id || t.vendor_id)) b = [{ id: 'b1', vehicle_id: t.vehicle_id || null, driver_id: t.driver_id || undefined, vendor_id: t.vendor_id || undefined, vendor_cost_cents: t.vendor_cost_cents || undefined }]; return b; })();
+      const legacyToggle = () => { const many = busP.get().length > 1; ['vehicle_id', 'driver_id', 'vendor_id', 'vendor_cost_cents'].forEach((k) => { const el = $('#f_' + k, ov); if (el) el.closest('label').style.display = many ? 'none' : ''; }); };
+      const busP = busesPanel($('#bus_box', ov), { value: seed, assign: true, onChange: () => { ed?.refreshBuses(); legacyToggle(); }, title: 'Buses on this trip' });
+      ed = itineraryEditor($('#itn_box', ov), { staff: true, value: legacyItin(t), buses: () => busP.get().map((b) => ({ ...b, type: vehLabel(b.vehicle_id) })) }); ed.refreshBuses(); legacyToggle();
       const zm = wireZmanim(ov, ed, { depart: () => $('#f_depart_at', ov).value, ret: () => $('#f_return_at', ov).value });
       wireRouteTools(ov, ed, { vehicle: () => $('#f_vehicle_id', ov).value, depart: () => $('#f_depart_at', ov).value, purpose: () => $('#f_purpose', ov).value, onLines: () => toast('Open a quote or invoice to add the lines') });
       $('#rt_lines', ov).style.display = 'none';
@@ -674,6 +749,7 @@ async function tripModal(id) {
       searchableSelect($('#f_vendor_id', ov), (v) => { const x = S.L.vendors.find((y) => String(y.id) === String(v)); return `${x?.contact_name || ''} ${x?.phone || ''} ${x?.service_area || ''}`; });
       searchableSelect($('#f_customer_id', ov), (v) => { const x = S.L.customers?.find?.((y) => String(y.id) === String(v)); return `${x?.company || ''} ${x?.phone || ''} ${x?.email || ''}`; });
       $('#save', ov).onclick = () => guard(async () => { const o = readForm(F, ov); if (!reqCheck(F, o)) return; o.itinerary = ed.get();
+        { const bb = busP.get(); o.buses = bb.length > 1 ? bb : []; if (bb.length === 1) { if (bb[0].vehicle_id) o.vehicle_id = bb[0].vehicle_id; if (bb[0].driver_id) o.driver_id = bb[0].driver_id; if (bb[0].vendor_id) o.vendor_id = bb[0].vendor_id; if (bb[0].vendor_cost_cents) o.vendor_cost_cents = bb[0].vendor_cost_cents; } }
         if (!zm.confirmBad()) return;
         if (o.vendor_id) { const ic = await GET(`/vendors/${o.vendor_id}/insurance-check${o.depart_at ? '?on=' + o.depart_at.slice(0, 10) : ''}`); if (ic.today.status === 'expired' && !confirm(`${ic.name}'s insurance expired on ${fmt(ic.expires)}. Assign them anyway?`)) return; if (ic.today.status !== 'expired' && ic.covers_trip === false && !confirm(`${ic.name}'s insurance expires on ${fmt(ic.expires)}, before this trip. Assign them anyway?`)) return; }
         if (o.depart_at) { const cf = await GET(`/trips/conflicts?id=${id || 0}&from=${encodeURIComponent(o.depart_at)}&to=${encodeURIComponent(o.return_at || '')}&driver_id=${o.driver_id || ''}&vehicle_id=${o.vehicle_id || ''}`); if (cf.length && !confirm(cf.map((c) => `${c.what === 'driver' ? 'This driver' : 'This vehicle'} is already on ${c.ref} (${c.customer_name}, ${fmt(c.depart_at)})`).join('\n') + '\n\nSave anyway?')) return; }

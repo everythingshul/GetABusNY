@@ -20,8 +20,64 @@ export function normItinerary(arr) {
     wait_min: Math.max(0, Math.min(2000, parseInt(x?.wait_min, 10) || 0)) || undefined,
     pax: Math.max(0, Math.min(500, parseInt(x?.pax, 10) || 0)) || undefined,
     contact_name: s(x?.contact_name, 100) || undefined, contact_phone: s(x?.contact_phone, 40) || undefined, note: s(x?.note, 300) || undefined,
+    bus_ids: Array.isArray(x?.bus_ids) ? x.bus_ids.map((b) => s(b, 20)).filter(Boolean).slice(0, 40) : undefined, // which buses serve this stop (none listed = all of them)
   })).filter((x) => x.address || x.lat);
 }
+
+/** The buses on one trip: each is its own entry, so five full-size coaches are five buses (each can have its own driver and vendor). */
+export function cleanBuses(arr) {
+  let list = arr;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
+  if (!Array.isArray(list)) return [];
+  const out = [], seen = new Set();
+  for (const b of list.slice(0, 40)) {
+    let id = s(b?.id, 20).replace(/[^\w-]/g, '');
+    if (!id || seen.has(id)) { let n = out.length + 1; while (seen.has(`b${n}`)) n++; id = `b${n}`; }
+    seen.add(id);
+    const cost = Math.max(0, Math.round(Number(b?.vendor_cost_cents) || 0));
+    out.push({
+      id, vehicle_id: Number(b?.vehicle_id) || null, label: s(b?.label, 60) || undefined,
+      driver_id: Number(b?.driver_id) || undefined, vendor_id: Number(b?.vendor_id) || undefined, vendor_cost_cents: cost || undefined, driver_token: s(b?.driver_token, 60) || undefined,
+      driver_status: ['acknowledged', 'en_route', 'arrived', 'picked_up', 'dropped_off', 'completed'].includes(b?.driver_status) ? b.driver_status : undefined, driver_status_at: s(b?.driver_status_at, 40) || undefined,
+    });
+  }
+  return out;
+}
+/** One trip as the quote stores it (the first, and every extra trip): clean itinerary and buses, with each stop only naming buses that exist. */
+export function cleanTripObj(t) {
+  const o = { ...(t || {}) };
+  o.buses = cleanBuses(o.buses);
+  o.itinerary = normItinerary(o.itinerary);
+  const ids = new Set(o.buses.map((b) => b.id));
+  for (const x of o.itinerary) {
+    if (!x.bus_ids) continue;
+    x.bus_ids = x.bus_ids.filter((i) => ids.has(i));
+    if (!x.bus_ids.length || x.bus_ids.length >= ids.size) delete x.bus_ids; // all buses is the same as saying nothing
+  }
+  if (o.buses.length > 1 || o.itinerary.some((x) => x.bus_ids)) { /* keep */ }
+  return o;
+}
+export function cleanMoreTrips(arr) {
+  let list = arr;
+  if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 10).map((t) => {
+    const o = cleanTripObj(t), f = summarize(o.itinerary);
+    for (const k of ['pickup', 'dropoff', 'stops']) o[k] = f[k];
+    for (const k of ['depart_at', 'return_at']) if (!o[k] && f[k]) o[k] = f[k];
+    o.title = s(o.title, 120) || undefined; o.purpose = s(o.purpose, 80) || undefined; o.notes = s(o.notes, 1500) || undefined;
+    o.passengers = Number(o.passengers) || null;
+    return o;
+  }).filter((o) => o.itinerary.length);
+}
+/** "5 x Full-size coach, 2 x Sprinter". nameOf(vehicle_id) gives a vehicle's name. */
+export function busSummary(buses, nameOf = () => '') {
+  const groups = new Map();
+  for (const b of buses || []) { const name = (b.vehicle_id && nameOf(b.vehicle_id)) || 'Bus (type to be confirmed)'; groups.set(name, (groups.get(name) || 0) + 1); }
+  return [...groups].map(([n, c]) => `${c} x ${n}`).join(', ');
+}
+/** The label for one bus: its own name, or "Bus 3", with the vehicle type. */
+export const busLabel = (b, i, nameOf = () => '') => `${b.label || `Bus ${i + 1}`}${b.vehicle_id && nameOf(b.vehicle_id) ? ` (${nameOf(b.vehicle_id)})` : ''}`;
 
 /** Build an itinerary from the old flat fields (pickup/dropoff/stops/times). */
 export function fromLegacy({ pickup, dropoff, stops, depart_at, return_at, trip_type } = {}) {
@@ -121,11 +177,12 @@ export function planTimes(it, legs) {
 const hx = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const KIND_COLOR = { start: '#6b7c88', pickup: '#5d8a12', stop: '#0078c0', dropoff: '#10222f', return_pickup: '#b36b00', end: '#6b7c88' };
 /** Email-safe itinerary list: numbered badge, stop type, address, then time and wait. fmt turns "YYYY-MM-DDTHH:mm" into readable text. */
-export function itineraryHtml(itAll, fmt = (t) => t) {
+export function itineraryHtml(itAll, fmt = (t) => t, { buses = [], nameOf = () => '' } = {}) {
   const it = customerItinerary(itAll);
+  const lab = (id) => { const i = buses.findIndex((b) => b.id === id); return i < 0 ? '' : busLabel(buses[i], i, nameOf); };
   const rows = it.map((x, i) => {
     const last = i === it.length - 1, c = KIND_COLOR[x.kind === 'final' ? 'dropoff' : x.kind] || '#0078c0';
-    const meta = [x.time ? fmt(x.time) : '', x.wait_min ? `waits ${x.wait_min} min` : '', x.pax ? `${x.pax} passengers` : ''].filter(Boolean).join(' &nbsp;&middot;&nbsp; ');
+    const meta = [x.time ? fmt(x.time) : '', x.wait_min ? `waits ${x.wait_min} min` : '', x.pax ? `${x.pax} passengers` : '', buses.length > 1 && x.bus_ids?.length ? `served by ${x.bus_ids.map(lab).filter(Boolean).map(hx).join(', ')}` : ''].filter(Boolean).join(' &nbsp;&middot;&nbsp; ');
     return `<tr><td width="40" valign="top" align="center" style="padding:0 0 0 0"><table cellpadding="0" cellspacing="0" role="presentation"><tr><td align="center" width="28" height="28" style="width:28px;height:28px;border-radius:14px;background:${c};color:#ffffff;font:bold 13px Arial,Helvetica,sans-serif;line-height:28px">${i + 1}</td></tr></table></td>
 <td valign="top" style="padding:0 0 ${last ? 0 : 16}px 8px;border-left:0"><div style="font:bold 11px Arial,Helvetica,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:${c}">${hx(x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind] || 'Stop')}</div><div style="font:bold 15px Arial,Helvetica,sans-serif;color:#10222f;margin:2px 0">${hx(x.address)}</div>${meta ? `<div style="font:13px Arial,Helvetica,sans-serif;color:#4d6270">${meta}</div>` : ''}${x.note ? `<div style="font:italic 13px Arial,Helvetica,sans-serif;color:#4d6270;margin-top:2px">${hx(x.note)}</div>` : ''}</td></tr>`;
   }).join('');
