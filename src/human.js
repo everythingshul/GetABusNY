@@ -36,9 +36,21 @@ export function verifyHuman(token) {
   return '';
 }
 
-export function requireHuman(req, res, next) {
+export const turnstileOn = () => !!(process.env.TURNSTILE_SECRET_KEY && process.env.TURNSTILE_SITE_KEY);
+/** Cloudflare's own check: true when their server says the person passed. */
+export async function verifyTurnstile(token, ip) {
+  if (!token || String(token).length > 2100) return false;
+  try {
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ secret: process.env.TURNSTILE_SECRET_KEY, response: String(token), ...(ip ? { remoteip: ip } : {}) }) });
+    const j = await r.json().catch(() => ({}));
+    return j.success === true;
+  } catch { return false; }
+}
+
+export async function requireHuman(req, res, next) {
   if (!humanOn()) return next();
-  const why = verifyHuman(req.headers['x-human']);
-  if (!why) return next();
-  res.status(403).json({ error: 'We could not verify that you are not a robot. Please wait a moment and try again, or reload the page.', code: 'human' });
+  const fail = () => res.status(403).json({ error: 'We could not verify that you are not a robot. Please tick the box and try again, or reload the page.', code: 'human' });
+  if (verifyHuman(req.headers['x-human'])) return fail();
+  if (turnstileOn() && !(await verifyTurnstile(req.headers['x-turnstile'], req.ip))) return fail();
+  next();
 }

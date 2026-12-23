@@ -22,6 +22,7 @@ pub.get('/config', (req, res) => {
     business_name: getSetting('business_name'), timezone: getSetting('timezone') || 'America/New_York', phone: getSetting('phone'), email: getSetting('email'), address: getSetting('address'),
     service_area: getSetting('service_area'), hours: getJSON('hours', []), socials: getJSON('socials', {}),
     require_signature: getSetting('require_signature') === '1',
+    turnstile_site_key: process.env.TURNSTILE_SECRET_KEY ? process.env.TURNSTILE_SITE_KEY || null : null,
     chesky: getSetting('chesky_public') === '1', chesky_name: getSetting('chesky_name'), payments: integ().stripe, maps: integ().maps, purposes: getSetting('trip_purposes').split(',').map((x) => x.trim()).filter(Boolean), sms: integ().sms && getSetting('sms_enabled') === '1',
   });
 });

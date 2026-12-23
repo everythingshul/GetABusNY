@@ -62,5 +62,10 @@ try {
     if (/method:\s*'POST'/.test(html)) assert.ok(/humanHeaders/.test(html), `${f} posts without the anti-bot check`);
   }
   const site = fs.readFileSync(path.join(pub, 'js', 'site.js'), 'utf8'); assert.match(site, /humanHeaders\(\)/, 'the shared api() sends the check');
+  // the visible box: every page's forms get it, and the server asks for Cloudflare's check as well when its keys are set
+  const hjs = fs.readFileSync(path.join(pub, 'js', 'human.js'), 'utf8'); assert.match(hjs, /I\\'m not a robot/); assert.match(hjs, /protectAll\(\)/); assert.match(hjs, /stopImmediatePropagation/, 'a form cannot be sent before the box is verified');
+  assert.match(fs.readFileSync(path.join(pub, 'js', 'site.js'), 'utf8'), /js\/human\.js/, 'every page that loads the site script gets the box');
+  for (const f of ['book.html', 'contact.html', 'quote.html', 'contract.html', 'pay.html', 'save-card.html', 'rfq-reply.html']) assert.match(fs.readFileSync(path.join(pub, f), 'utf8'), /\/js\/site\.js/, `${f} loads the shared script`);
+  assert.equal((await (await fetch(`${base}/api/public/config`)).json()).turnstile_site_key, null, 'no Cloudflare key set, so only the built-in check');
   console.log('Anti-bot checks passed.');
 } finally { srv.kill(); }
