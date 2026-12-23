@@ -1,4 +1,5 @@
 // Bus-aware routing: HERE privateBus vs car comparison, with fetch mocked (no network).
+process.env.HUMAN_CHECK = 'off'; // the automated tests do not solve the anti-bot puzzle (it has its own test)
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';

@@ -5,8 +5,8 @@
 <div id="err" class="alert err" hidden></div><button class="btn btn-lime" id="go">Send</button></form>
 <div id="done" class="alert ok" hidden><b>Thank you.</b> We received your reply. You can use this link again to change it until we decide.</div>
 <div id="bad" class="alert err" hidden></div></div></section></main><div id="ftr"></div>
-<script type="module">import {boot} from '/js/site.js';boot('/');
+<script type="module">import {boot} from '/js/site.js';import {humanHeaders} from '/js/human.js';boot('/');
 const tok=location.pathname.split('/').pop(),$=s=>document.querySelector(s),api=`/api/public/rfq/${tok}`;
 fetch(api).then(async r=>{const j=await r.json();if(!r.ok)throw new Error(j.error);$('#ref').textContent='Request '+j.ref;if(j.open)$('#f').hidden=false;else{$('#bad').hidden=false;$('#bad').textContent='This request has already been awarded or closed. Please call us.';}}).catch(e=>{$('#ref').textContent='';$('#bad').hidden=false;$('#bad').textContent=e.message;});
-$('#f').onsubmit=async e=>{e.preventDefault();$('#err').hidden=true;const r=await fetch(api,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({price:$('#price').value,notes:$('#notes').value})});const j=await r.json();if(!r.ok){$('#err').hidden=false;$('#err').textContent=j.error;return;}$('#f').hidden=true;$('#done').hidden=false;};
+$('#f').onsubmit=async e=>{e.preventDefault();$('#err').hidden=true;const r=await fetch(api,{method:'POST',headers:{'content-type':'application/json',...(await humanHeaders())},body:JSON.stringify({price:$('#price').value,notes:$('#notes').value})});const j=await r.json();if(!r.ok){$('#err').hidden=false;$('#err').textContent=j.error;return;}$('#f').hidden=true;$('#done').hidden=false;};
 </script></body></html>

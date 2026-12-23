@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+process.env.HUMAN_CHECK = 'off'; // the automated tests do not solve the anti-bot puzzle (it has its own test)
 import os from 'node:os';
 import path from 'node:path';
 process.env.DB_PATH = path.join(os.tmpdir(), `zm-${Date.now()}.db`);

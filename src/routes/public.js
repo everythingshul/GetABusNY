@@ -2,6 +2,7 @@ import express from 'express';
 import { customerItinerary, finalDropoff, normItinerary, cleanBuses, cleanMoreTrips, busSummary } from '../itinerary.js';
 import { localDate, all, one, run, update, insert, now, getSetting, getJSON, parse, log, cardFeeText, cardFee } from '../db.js';
 import { limit, signLink, linkOk } from '../auth.js';
+import { requireHuman, issueChallenge } from '../human.js';
 import { saveCardFromPayment, saveCardFromSetup } from '../cards.js';
 import { createRequest, acceptQuote, recordPayment, invoiceBalance, recalcInvoice, runFollowups, recordAuthorization, recordTerminalIntent, markCaptured, markReleased, handleInboundText } from '../services.js';
 import { CARD_CONSENT, createTerminalIntent, createSetupIntent, getPaymentIntent, getSetupIntent, stripeCustomerFor, verifyStripe, env, status as integ, notifyOwner, money } from '../integrations.js';
@@ -42,7 +43,8 @@ pub.get('/rfq/:token', limit('rfqg', 60, 3600000), (req, res) => {
   const r = rfqByToken(req.params.token); if (!r) return fail(res, 404, 'This link is not valid.');
   res.json({ ref: r.ref, open: ['sent', 'responded', 'declined'].includes(r.status), answered: r.status !== 'sent' });
 });
-pub.post('/rfq/:token', limit('rfqp', 20, 3600000), (req, res) => {
+pub.get('/human', limit('human', 240, 3600000), (req, res) => res.json(issueChallenge()));
+pub.post('/rfq/:token', limit('rfqp', 20, 3600000), requireHuman, (req, res) => {
   const r = rfqByToken(req.params.token); if (!r) return fail(res, 404, 'This link is not valid.');
   if (!['sent', 'responded', 'declined'].includes(r.status)) return fail(res, 409, 'This request has already been awarded or closed. Please call us.');
   const b = req.body || {};
@@ -55,13 +57,13 @@ pub.post('/rfq/:token', limit('rfqp', 20, 3600000), (req, res) => {
   res.json({ ok: true });
 });
 
-pub.post('/request', limit('req', 8, 3600000), (req, res) => {
+pub.post('/request', limit('req', 8, 3600000), requireHuman, (req, res) => {
   const b = req.body || {};
   if (b.website) return res.json({ ok: true, ref: 'REQ-0000' }); // honeypot
   try { res.json({ ok: true, ...createRequest(b, 'website') }); } catch (e) { fail(res, e.status || 500, e.message); }
 });
 
-pub.post('/contact', limit('contact', 6, 3600000), (req, res) => {
+pub.post('/contact', limit('contact', 6, 3600000), requireHuman, (req, res) => {
   const b = req.body || {};
   if (b.website) return res.json({ ok: true });
   if (!b.name || !b.body || (!b.email && !b.phone)) return fail(res, 400, 'Please include your name, a message, and an email or phone number.');
@@ -91,7 +93,7 @@ pub.get('/quote/:token', (req, res) => {
   const inv = q.status === 'accepted' ? one("SELECT token FROM invoices WHERE quote_id=? AND status<>'draft'", q.id) : null;
   res.json({ ...quoteView(q), preview: q.status === 'draft', invoice_token: inv?.token, business: { name: getSetting('business_name'), phone: getSetting('phone'), email: getSetting('email') } });
 });
-pub.post('/quote/:token/accept', limit('qa', 10, 3600000), async (req, res) => {
+pub.post('/quote/:token/accept', limit('qa', 10, 3600000), requireHuman, async (req, res) => {
   const q = one('SELECT * FROM quotes WHERE token=?', req.params.token);
   if (!q) return fail(res, 404, 'Quote not found');
   if (q.status === 'accepted') return res.json({ ok: true, invoice_token: one("SELECT token FROM invoices WHERE quote_id=? AND status<>'draft'", q.id)?.token });
@@ -112,7 +114,7 @@ pub.post('/quote/:token/accept', limit('qa', 10, 3600000), async (req, res) => {
     res.json({ ok: true, invoice_token: one("SELECT token FROM invoices WHERE id=? AND status<>'draft'", r.invoice_id)?.token || null });
   } catch (e) { fail(res, e.status || 500, e.message); }
 });
-pub.post('/quote/:token/decline', limit('qd', 10, 3600000), (req, res) => {
+pub.post('/quote/:token/decline', limit('qd', 10, 3600000), requireHuman, (req, res) => {
   const q = one('SELECT * FROM quotes WHERE token=?', req.params.token);
   if (!q || q.status !== 'sent') return fail(res, 400, 'Cannot decline this quote.');
   update('quotes', q.id, { status: 'declined', declined_at: now(), updated_at: now() });
@@ -121,7 +123,7 @@ pub.post('/quote/:token/decline', limit('qd', 10, 3600000), (req, res) => {
   log('customer', 'quote.declined', 'quote', q.id);
   res.json({ ok: true });
 });
-pub.post('/quote/:token/question', limit('qq', 6, 3600000), (req, res) => {
+pub.post('/quote/:token/question', limit('qq', 6, 3600000), requireHuman, (req, res) => {
   const q = one('SELECT * FROM quotes WHERE token=?', req.params.token);
   if (!q || !req.body?.message) return fail(res, 400, 'Missing message');
   const c = one('SELECT * FROM customers WHERE id=?', q.customer_id) || {};
@@ -153,14 +155,14 @@ pub.get('/invoice/:token', (req, res) => {
   if (!i) return fail(res, 404, 'Invoice not found');
   res.json({ ...invView(i), preview: i.status === 'draft' });
 });
-pub.post('/invoice-lookup', limit('lookup', 10, 3600000), (req, res) => {
+pub.post('/invoice-lookup', limit('lookup', 10, 3600000), requireHuman, (req, res) => {
   const num = String(req.body?.number || '').trim().toUpperCase();
   const email = String(req.body?.email || '').trim().toLowerCase();
   const row = num && email ? one("SELECT i.token FROM invoices i JOIN customers c ON c.id=i.customer_id WHERE upper(i.number)=? AND lower(c.email)=? AND i.status<>'draft'", num, email) : null;
   if (!row) return fail(res, 404, 'We could not find that invoice. Check the number and the email it was sent to.');
   res.json({ token: row.token });
 });
-pub.post('/invoice/:token/pay', limit('pay', 20, 3600000), async (req, res) => {
+pub.post('/invoice/:token/pay', limit('pay', 20, 3600000), requireHuman, async (req, res) => {
   const i = one('SELECT * FROM invoices WHERE token=?', req.params.token);
   if (!i || i.status === 'draft' || i.status === 'void') return fail(res, 404, 'Invoice not found');
   const v = invView(i);
@@ -182,7 +184,7 @@ pub.post('/invoice/:token/pay', limit('pay', 20, 3600000), async (req, res) => {
   } catch (e) { fail(res, 502, e.message); }
 });
 // A card hold from a private link the office sends (the amount is signed into the link).
-pub.post('/invoice/:token/hold', limit('hold', 20, 3600000), async (req, res) => {
+pub.post('/invoice/:token/hold', limit('hold', 20, 3600000), requireHuman, async (req, res) => {
   const i = one('SELECT * FROM invoices WHERE token=?', req.params.token);
   if (!i || i.status === 'draft' || i.status === 'void') return fail(res, 404, 'Invoice not found');
   const cents = Math.round(Number(req.body?.amount_cents));
@@ -216,7 +218,7 @@ pub.get('/save-card/:cid/:sig', limit('cardg', 60, 3600000), (req, res) => {
   const c = cardLinkCustomer(req); if (!c) return fail(res, 404, 'This link is not valid.');
   res.json({ name: String(c.name || '').split(' ')[0], business: getSetting('business_name'), phone: getSetting('phone'), publishable_key: env('STRIPE_PUBLISHABLE_KEY') || null, ready: !!(env('STRIPE_SECRET_KEY') && env('STRIPE_PUBLISHABLE_KEY')), consent: CARD_CONSENT() });
 });
-pub.post('/save-card/:cid/:sig/intent', limit('cardi', 20, 3600000), async (req, res) => {
+pub.post('/save-card/:cid/:sig/intent', limit('cardi', 20, 3600000), requireHuman, async (req, res) => {
   const c = cardLinkCustomer(req); if (!c) return fail(res, 404, 'This link is not valid.');
   if (!env('STRIPE_SECRET_KEY') || !env('STRIPE_PUBLISHABLE_KEY')) return fail(res, 502, 'Saving cards is not configured yet. Please call us.');
   try { const si = await createSetupIntent({ customer_id: c.id, stripeCustomer: await stripeCustomerFor(c) }); res.json({ client_secret: si.client_secret, id: si.id, publishable_key: env('STRIPE_PUBLISHABLE_KEY') }); } catch (e) { fail(res, 502, e.message); }
@@ -257,7 +259,7 @@ pub.get('/contract/:token', (req, res) => {
   if (!k) return fail(res, 404, 'Agreement not found');
   res.json({ ...contractView(k), preview: k.status === 'draft' });
 });
-pub.post('/contract/:token/sign', limit('sign', 10, 3600000), async (req, res) => {
+pub.post('/contract/:token/sign', limit('sign', 10, 3600000), requireHuman, async (req, res) => {
   const k = one('SELECT * FROM contracts WHERE token=?', req.params.token);
   if (!k || k.status === 'draft') return fail(res, 404, 'Agreement not found');
   try {

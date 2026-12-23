@@ -1,4 +1,5 @@
 // Labels: colored, nested like Gmail, attachable to many kinds of items.
+process.env.HUMAN_CHECK = 'off'; // the automated tests do not solve the anti-bot puzzle (it has its own test)
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

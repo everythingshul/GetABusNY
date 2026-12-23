@@ -1,4 +1,5 @@
 // Internal alert emails: one copy, to the alerts address when one is set.
+process.env.HUMAN_CHECK = 'off'; // the automated tests do not solve the anti-bot puzzle (it has its own test)
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import assert from 'node:assert/strict';
 const d0 = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-'));

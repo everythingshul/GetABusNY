@@ -1,4 +1,5 @@
 // Chesky checks: taught answers, unanswered log, handoff, rate limit, AI loop (mocked), no-key fallback,
+process.env.HUMAN_CHECK = 'off'; // the automated tests do not solve the anti-bot puzzle (it has its own test)
 // voice notes and photos (validation, transcription mocked, image block sent to Claude, voice files and access control). No network.
 import fs from 'node:fs';
 import os from 'node:os';

@@ -1,15 +1,23 @@
 // Shared site chrome: header, footer, hours helpers, vehicle art, Chesky chat widget.
 import { beacon, fillIcons } from '/js/icons.js';
 import { initShare } from '/js/bus-art.js';
+import { humanHeaders } from '/js/human.js';
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const money = (c) => (Number(c || 0) / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+// Every submission carries the anti-bot check, except the few that are not forms (page-view beacon, finishing a payment Stripe already took).
+const NO_CHECK = /^\/t$|\/pay\/complete$|\/save-card\/[^/]+\/[^/]+\/complete$/;
 export async function api(path, opts = {}) {
-  const r = await fetch('/api/public' + path, { method: opts.body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Something went wrong. Please try again.');
-  return j;
+  const post = !!opts.body;
+  for (let attempt = 0; ; attempt++) {
+    const headers = { 'content-type': 'application/json', ...(post && !NO_CHECK.test(path) ? await humanHeaders() : {}) };
+    const r = await fetch('/api/public' + path, { method: post ? 'POST' : 'GET', headers, body: post ? JSON.stringify(opts.body) : undefined });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 403 && j.code === 'human' && attempt < 1) continue; // one fresh try
+    if (!r.ok) throw new Error(j.error || 'Something went wrong. Please try again.');
+    return j;
+  }
 }
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 /** 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM' -> "June 1, 2099" or "June 1, 2099, 7:00 AM". */

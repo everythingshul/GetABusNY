@@ -1,4 +1,5 @@
 // Watermark: logo is burned into served photos, size is kept, results are cached, bad input never breaks serving.
+process.env.HUMAN_CHECK = 'off'; // the automated tests do not solve the anti-bot puzzle (it has its own test)
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';

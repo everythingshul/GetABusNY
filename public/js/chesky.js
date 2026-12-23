@@ -1,6 +1,7 @@
 // Chesky: a floating help widget. Default mode asks the real AI (scoped to
 // this site) instant questions; "Talk to a person" hands off to a real human
 // conversation (polled for replies), with an optional voice note.
+import { humanHeaders } from '/js/human.js';
 const API = '/api/public/chesky';
 const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const toast = (m) => { const t = document.createElement('div'); t.textContent = m; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#232323;color:#fff;padding:10px 16px;border-radius:10px;font:600 .88rem Heebo,system-ui,sans-serif;z-index:1100;max-width:90vw'; document.body.appendChild(t); setTimeout(() => t.remove(), 3500); };
@@ -53,10 +54,14 @@ const Chesky = (() => {
   function report() { /* chat activity is not tracked on this site */ }
 
   async function req(path, body) {
-    const r = await fetch(API + path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || 'Something went wrong. Please try again.');
-    return j;
+    const checked = body && /^\/(ask|handoff|send)$/.test(path); // messages carry the anti-bot check
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch(API + path, body ? { method: 'POST', headers: { 'content-type': 'application/json', ...(checked ? await humanHeaders() : {}) }, body: JSON.stringify(body) } : undefined);
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 403 && j.code === 'human' && attempt < 1) continue;
+      if (!r.ok) throw new Error(j.error || 'Something went wrong. Please try again.');
+      return j;
+    }
   }
   async function upload(kind, blob, mime, extra = {}) {
     const qs = new URLSearchParams({ kind, ...(extra.dur ? { dur: String(extra.dur) } : {}), ...(extra.peaks?.length ? { peaks: extra.peaks.join(',') } : {}) });
