@@ -33,3 +33,5 @@ services:
       - { key: HERE_API_KEY, sync: false }
       - { key: FMCSA_WEBKEY, sync: false }
       - { key: OPENAI_API_KEY, sync: false }
+      - { key: TURNSTILE_SITE_KEY, sync: false }      # Cloudflare Turnstile, the "I'm not a robot" check (free)
+      - { key: TURNSTILE_SECRET_KEY, sync: false }
