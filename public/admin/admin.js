@@ -152,21 +152,21 @@ async function sendTest(path, body = {}) {
 const testBtn = (id = 'tst') => button('Send me a test', '', `id="${id}"`);
 // A dialog for one-click sends (confirmations, review requests, agreements) with a test option. Resolves true to send for real.
 // Extra people to email: added to the customer for this send only, or a one-time copy to a single address (the customer is not emailed and nothing is marked sent).
-const recipBox = () => `<div style="margin:10px 0;padding:10px 12px;border:1px solid var(--line,#d8e0e6);border-radius:10px;background:#f7fafc">
-  <label style="display:block;font-weight:600;font-size:.9rem">Also email (optional)<input id="xto" placeholder="a@example.com, b@example.com" style="margin-top:4px"><span class="hint">These people get it along with the customer, this time only.</span></label>
+const recipBox = (saved = '') => `<div style="margin:10px 0;padding:10px 12px;border:1px solid var(--line,#d8e0e6);border-radius:10px;background:#f7fafc">
+  <label style="display:block;font-weight:600;font-size:.9rem">Also email (optional)<input id="xto" value="${esc(saved)}" placeholder="a@example.com, b@example.com" style="margin-top:4px"><span class="hint">These people get it along with the customer. They are remembered for this one, so next time they are already filled in.</span></label>
   <label style="display:block;font-weight:600;font-size:.9rem;margin-top:8px">Or send a one-time copy to just this address<input id="oto" type="email" placeholder="someone@example.com" style="margin-top:4px"><span class="hint">The customer is not emailed, and nothing is marked as sent.</span></label></div>`;
-const recipVals = (ov) => ({ extra_to: ($('#xto', ov)?.value || '').trim() || undefined, only_to: ($('#oto', ov)?.value || '').trim() || undefined });
-function confirmSend(what, { test, verb = 'Send', recips = true } = {}) {
+const recipVals = (ov) => ({ extra_to: $('#xto', ov) ? $('#xto', ov).value.trim() : undefined, only_to: ($('#oto', ov)?.value || '').trim() || undefined });
+function confirmSend(what, { test, verb = 'Send', recips = true, extra = '' } = {}) {
   return new Promise((resolve) => {
-    modal({ title: `${verb} ${what}`, small: true, body: `<p class="mut sm">Send it to the customer now, or send a test to your business email first. A test changes nothing and is marked TEST.</p>${recips ? recipBox() : ''}`, footer: `${test ? testBtn() : ''}<span class="sp"></span>${button(verb, 'primary', 'id="go"')}`,
+    modal({ title: `${verb} ${what}`, small: true, body: `<p class="mut sm">Send it to the customer now, or send a test to your business email first. A test changes nothing and is marked TEST.</p>${recips ? recipBox(extra) : ''}`, footer: `${test ? testBtn() : ''}<span class="sp"></span>${button(verb, 'primary', 'id="go"')}`,
       onMount(ov, close) { if (test) $('#tst', ov).onclick = () => guard(() => test(recipVals(ov))); $('#go', ov).onclick = () => { const o = recipVals(ov); close(); resolve(o); }; } });
   });
 }
-function askSend(what, { sms = true, verb = 'Send', test, recips = true } = {}) {
+function askSend(what, { sms = true, verb = 'Send', test, recips = true, extra = '' } = {}) {
   return new Promise((resolve) => {
     modal({ title: `${verb} ${what}`, small: true, body: `<p class="mut sm">Tick a box to skip that message. The item is still marked as done, and you can copy the customer link to send it yourself.</p>
       <label style="flex-direction:row;display:flex;gap:8px;align-items:center;font-weight:500;margin:8px 0"><input type="checkbox" id="noem"> Do not email the customer</label>
-      ${sms ? '<label style="flex-direction:row;display:flex;gap:8px;align-items:center;font-weight:500;margin:8px 0"><input type="checkbox" id="nosm"> Do not text the customer</label>' : ''}${recips ? recipBox() : ''}`,
+      ${sms ? '<label style="flex-direction:row;display:flex;gap:8px;align-items:center;font-weight:500;margin:8px 0"><input type="checkbox" id="nosm"> Do not text the customer</label>' : ''}${recips ? recipBox(extra) : ''}`,
       footer: `${test ? testBtn() : ''}<span class="sp"></span>${button(verb, 'primary', 'id="go"')}`,
       onMount(ov, close) { const cur = () => ({ skip_email: $('#noem', ov).checked, skip_sms: !!$('#nosm', ov)?.checked, ...recipVals(ov) }); if (test) $('#tst', ov).onclick = () => guard(() => test(cur())); $('#go', ov).onclick = () => { const o = cur(); close(); resolve(o); }; } });
   });
@@ -699,7 +699,7 @@ async function quoteModal(id, preset = {}) {
       $('#qrfq', ov)?.addEventListener('click', () => { const b = collect(); if (!b) return; rfqModal({ quote_id: id, label: `${q.number} ${q.title || ''}`.trim(), src: b.trip }); });
       if (id) GET(`/rfqs?quote_id=${id}`).then((rows) => { if (!rows.length) return; const box = document.createElement('div'); box.innerHTML = `<div class="fsec" style="margin-top:18px">Vendor prices for this quote</div>${table([{ h: 'Vendor', f: (r) => `<span class="bold">${esc(r.vendor_name)}</span>` }, { h: 'Status', f: (r) => badge(r.status) }, { h: 'Price', f: (r) => (r.price_cents ? `<b>${usd(r.price_cents)}</b>` : '-'), cls: 'r' }, { h: 'Notes', f: (r) => esc(r.response_notes || '') }], rows, { empty: '' })}<p class="mut sm">Record or award them on the Vendor quotes page.</p>`; $('#revhist', ov)?.parentNode ? $('#revhist', ov).previousElementSibling.before(box) : $('.mb', ov).append(box); }).catch(() => {});
       $('#qpdf', ov)?.addEventListener('click', () => window.open(`/api/admin/quotes/${id}/pdf`, '_blank'));
-      $('#send', ov)?.addEventListener('click', () => guard(async () => { const o = await askSend('this quote', { test: async (f) => { if (!id) return toast('Save the quote first, then send a test', true); const qid = await save(); if (qid) await sendTest(`/quotes/${qid}/send`, f); } }); const qid = await save(); if (!qid) return; await POST(`/quotes/${qid}/send`, o); close(); reload(); }, 'Quote marked as sent'));
+      $('#send', ov)?.addEventListener('click', () => guard(async () => { const o = await askSend('this quote', { extra: q.cc_emails || '', test: async (f) => { if (!id) return toast('Save the quote first, then send a test', true); const qid = await save(); if (qid) await sendTest(`/quotes/${qid}/send`, f); } }); const qid = await save(); if (!qid) return; await POST(`/quotes/${qid}/send`, o); close(); reload(); }, 'Quote marked as sent'));
       const _unused = () => guard(async () => { const qid = await save(); if (!qid) return; await POST(`/quotes/${qid}/send`); close(); reload(); }, 'Quote sent to customer');
       if (id) {
         $('#del', ov)?.addEventListener('click', () => guard(async () => { await trashIt('quotes', id, 'quote', () => { close(); reload(); }); }));
@@ -817,7 +817,7 @@ async function invoiceModal(id) {
       const save = async () => { const o = readForm(F, ov); Object.assign(o, readCc(ov)); if (!reqCheck(F, o)) return null; o.items = readItems(ov); if (!o.items.length) { toast('Add at least one line item', true); return null; } if (id) { await PUT('/invoices/' + id, o); return id; } return (await POST('/invoices', o)).id; };
       $('#save', ov).onclick = () => guard(async () => { if (await save()) { close(); reload(); } }, 'Saved');
       $('#ipdf', ov)?.addEventListener('click', () => window.open(`/api/admin/invoices/${id}/pdf`, '_blank'));
-      $('#send', ov).onclick = () => guard(async () => { const o = await askSend('this invoice', { sms: false, test: async (f) => { if (!id) return toast('Save the invoice first, then send a test', true); const x = await save(); if (x) await sendTest(`/invoices/${x}/send`, { skip_email: f.skip_email, extra_to: f.extra_to, only_to: f.only_to }); } }); const x = await save(); if (!x) return; await POST(`/invoices/${x}/send`, { skip_email: o.skip_email, extra_to: o.extra_to, only_to: o.only_to }); close(); reload(); }, 'Invoice marked as sent');
+      $('#send', ov).onclick = () => guard(async () => { const o = await askSend('this invoice', { extra: i.cc_emails || '', sms: false, test: async (f) => { if (!id) return toast('Save the invoice first, then send a test', true); const x = await save(); if (x) await sendTest(`/invoices/${x}/send`, { skip_email: f.skip_email, extra_to: f.extra_to, only_to: f.only_to }); } }); const x = await save(); if (!x) return; await POST(`/invoices/${x}/send`, { skip_email: o.skip_email, extra_to: o.extra_to, only_to: o.only_to }); close(); reload(); }, 'Invoice marked as sent');
       if (id) {
         $('#del', ov)?.addEventListener('click', () => guard(async () => { await trashIt('invoices', id, (i.amount_paid_cents ? 'invoice (its payments go with it and stop counting)' : 'invoice'), () => { close(); reload(); }); }));
         $('#lnk', ov).onclick = () => guard(async () => { const r = await GET(`/invoices/${id}/link`); await navigator.clipboard?.writeText(r.url).catch(() => {}); prompt('Customer payment link:', r.url); });

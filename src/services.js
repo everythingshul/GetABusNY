@@ -1,6 +1,6 @@
 // Business logic shared by public, admin, driver and bot routes.
 import { testCtx, cardFeeText, db, localDate, all, one, run, insert, update, tx, now, token, nextNumber, randomRef, nextSeq, totals, parse, getSetting, setSetting, log } from './db.js';
-import { sendEach, mailPlan, sendEmail, emailShell, esc, money, BASE_URL, notifyOwner, sendSMS, smsRaw, smsConfigured, env } from './integrations.js';
+import { sendEach, mailPlan, cleanEmails, sendEmail, emailShell, esc, money, BASE_URL, notifyOwner, sendSMS, smsRaw, smsConfigured, env } from './integrations.js';
 import { customerItinerary, finalDropoff, normItinerary, fromLegacy, summarize, itineraryText, itineraryHtml, KINDS, mapsDirUrl, cleanBuses, cleanMoreTrips, busSummary, busLabel } from './itinerary.js';
 import { quietUntil } from './zmanim.js';
 
@@ -140,7 +140,8 @@ export function moreTripsHtml(q) {
 export async function sendQuote(id, actor, { skip_email = false, skip_sms = false, extra_to, only_to } = {}) {
   const q = one('SELECT * FROM quotes WHERE id=?', id);
   const c = customerOf(q.customer_id);
-  const plan = mailPlan(c.email, { extra_to, only_to }); if (plan.one_time) { skip_email = false; skip_sms = true; }
+  const plan = mailPlan(c.email, { extra_to: extra_to === undefined ? q.cc_emails : extra_to, only_to }); if (plan.one_time) { skip_email = false; skip_sms = true; }
+  else if (extra_to !== undefined) update('quotes', id, { cc_emails: cleanEmails(extra_to).join(', ') }); // remembered for the next send
   if (!plan.to.length && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
   if (!q.total_cents) throw Object.assign(new Error('Quote total is $0, add pricing first.'), { status: 400 });
   const t = parse(q.trip, {});
@@ -240,7 +241,8 @@ export async function sendInvoice(id, actor, { skip_email = false, extra_to, onl
   recalcInvoice(id);
   let i = one('SELECT * FROM invoices WHERE id=?', id);
   const c = customerOf(i.customer_id);
-  const plan = mailPlan(c.email, { extra_to, only_to }), once = plan.one_time; if (once) skip_email = false;
+  const plan = mailPlan(c.email, { extra_to: extra_to === undefined ? i.cc_emails : extra_to, only_to }), once = plan.one_time; if (once) skip_email = false;
+  else if (extra_to !== undefined) { update('invoices', id, { cc_emails: cleanEmails(extra_to).join(', ') }); i = one('SELECT * FROM invoices WHERE id=?', id); }
   if (!plan.to.length && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
   if (i.status === 'draft' && !once) update('invoices', id, { status: 'sent', sent_at: now() });
   recalcInvoice(id);

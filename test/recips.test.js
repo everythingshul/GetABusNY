@@ -23,17 +23,23 @@ try {
   r = await call('POST', `/admin/quotes/${q.id}/send`, { skip_sms: true, extra_to: 'boss@example.com, Sister@Example.com' }); assert.equal(r.status, 200, JSON.stringify(r.body));
   let to = await toList(); for (const e of ['rita@example.com', 'boss@example.com', 'sister@example.com']) assert.ok(to.includes(e), `${e} was emailed`);
   assert.equal((await call('GET', `/admin/quotes/${q.id}`)).body.status, 'sent');
+  assert.equal((await call('GET', `/admin/quotes/${q.id}`)).body.cc_emails, 'boss@example.com, sister@example.com', 'the extra addresses are remembered on the quote');
+  const nb = (await toList()).length; r = await call('POST', `/admin/quotes/${q.id}/send`, { skip_sms: true }); assert.equal(r.status, 200);
+  assert.equal((await toList()).slice(nb).filter((x) => x === 'boss@example.com').length, 1, 'a later send reaches the remembered people without retyping');
+  r = await call('POST', `/admin/quotes/${q.id}/send`, { skip_sms: true, extra_to: '' }); assert.equal((await call('GET', `/admin/quotes/${q.id}`)).body.cc_emails, '', 'clearing the field forgets them');
   // a bad address is refused, nothing goes out
   const before = (await toList()).length; r = await call('POST', `/admin/quotes/${q.id}/send`, { extra_to: 'nope' }); assert.equal(r.status, 400); assert.equal((await toList()).length, before);
   // one-time copy: only that address, quote status untouched
   const q2 = (await call('POST', '/admin/quotes', { customer_id: cust, title: 'Draft one', items: [{ desc: 'Bus', qty: 1, unit_cents: 50000 }], tax_rate: 0, trip })).body;
+  const ritaBefore = (await toList()).filter((x) => x === 'rita@example.com').length;
   r = await call('POST', `/admin/quotes/${q2.id}/send`, { only_to: 'accountant@example.com' }); assert.equal(r.status, 200, JSON.stringify(r.body));
-  to = await toList(); const n1 = to.filter((x) => x === 'accountant@example.com').length; assert.equal(n1, 1); assert.equal(to.filter((x) => x === 'rita@example.com').length, 1, 'the customer was not emailed again');
+  to = await toList(); const n1 = to.filter((x) => x === 'accountant@example.com').length; assert.equal(n1, 1); assert.equal(to.filter((x) => x === 'rita@example.com').length, ritaBefore, 'the customer was not emailed again');
   assert.equal((await call('GET', `/admin/quotes/${q2.id}`)).body.status, 'draft', 'a one-time copy does not mark the quote sent');
   // invoice and agreement
   const inv = (await call('POST', '/admin/invoices', { customer_id: cust, title: 'Inv', items: [{ desc: 'Bus', qty: 1, unit_cents: 90000 }], tax_rate: 0 })).body;
   r = await call('POST', `/admin/invoices/${inv.id}/send`, { extra_to: 'ap@example.com' }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.ok((await toList()).includes('ap@example.com'));
   assert.equal((await call('GET', `/admin/invoices/${inv.id}`)).body.status, 'sent');
+  assert.equal((await call('GET', `/admin/invoices/${inv.id}`)).body.cc_emails, 'ap@example.com', 'remembered on the invoice too');
   const inv2 = (await call('POST', '/admin/invoices', { customer_id: cust, title: 'Inv2', items: [{ desc: 'Bus', qty: 1, unit_cents: 90000 }], tax_rate: 0 })).body;
   r = await call('POST', `/admin/invoices/${inv2.id}/send`, { only_to: 'copy@example.com' }); assert.equal(r.status, 200); assert.equal((await call('GET', `/admin/invoices/${inv2.id}`)).body.status, 'draft', 'one-time invoice copy leaves it a draft');
   // the printed quote is a real PDF in the invoice layout
