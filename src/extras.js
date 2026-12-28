@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { localDate, all, one, run, insert, update, now, token, nextNumber, randomRef, nextSeq, getSetting, parse, log, totals } from './db.js';
-import { sendEmail, emailShell, esc, money, BASE_URL, notifyOwner } from './integrations.js';
+import { sendEach, mailPlan, sendEmail, emailShell, esc, money, BASE_URL, notifyOwner } from './integrations.js';
 import { syncLedger } from './ledger.js';
 import { tripDetail, fmtWhen, fmtDate, localToDate, link, icsKey, naiveMs } from './services.js';
 import { cleanBuses, cleanMoreTrips, busSummary, customerItinerary, finalDropoff, normItinerary, fromLegacy, itineraryText, KINDS, summarize } from './itinerary.js';
@@ -71,13 +71,14 @@ export function createContract({ quote_id, trip_id }) {
   return one('SELECT * FROM contracts WHERE id=?', id);
 }
 
-export async function sendContract(id) {
+export async function sendContract(id, o = {}) {
   const k = one('SELECT * FROM contracts WHERE id=?', id);
   const c = one('SELECT * FROM customers WHERE id=?', k.customer_id);
-  if (!c?.email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
-  const r = await sendEmail(c.email, `Please review & sign, agreement ${k.number}`, emailShell('Your charter agreement', `<p>Hi ${esc((c.name || '').split(' ')[0])}, your trip agreement is ready. Review the itinerary and price, then sign online, it takes about a minute.</p><p><b>Total:</b> ${money(k.total_cents)}</p>`, { label: 'Review & sign', url: `${BASE_URL()}/contract/${k.token}` }));
-  update('contracts', id, { status: k.status === 'signed' ? 'signed' : 'sent', sent_at: now() });
-  log('admin', 'contract.sent', 'contract', id, c.email);
+  const plan = mailPlan(c?.email, o);
+  if (!plan.to.length) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
+  const r = await sendEach(plan.to, `Please review & sign, agreement ${k.number}`, emailShell('Your charter agreement', `<p>Hi ${esc((c.name || '').split(' ')[0])}, your trip agreement is ready. Review the itinerary and price, then sign online, it takes about a minute.</p><p><b>Total:</b> ${money(k.total_cents)}</p>`, { label: 'Review & sign', url: `${BASE_URL()}/contract/${k.token}` }));
+  if (!plan.one_time) update('contracts', id, { status: k.status === 'signed' ? 'signed' : 'sent', sent_at: now() });
+  log('admin', plan.one_time ? 'contract.copy' : 'contract.sent', 'contract', id, plan.to.join(', '));
   return r;
 }
 

@@ -44,6 +44,21 @@ export function emailSender() {
   return { name, email: base.email };
 }
 /** attachments: [{ filename, content: Buffer, type }] */
+/** Pull valid, unique email addresses out of a list or a comma/space separated string. */
+export function cleanEmails(v) {
+  const arr = Array.isArray(v) ? v : String(v || '').split(/[,;\s]+/);
+  const out = []; for (const x of arr) { const e = String(x || '').trim().toLowerCase(); if (/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]{2,}$/.test(e) && !out.includes(e)) out.push(e); }
+  return out.slice(0, 10);
+}
+/** Who gets an email: the customer plus any extra addresses, or (one time copy) only the address given. */
+export function mailPlan(primary, o = {}) {
+  const raw = String(Array.isArray(o.only_to) ? o.only_to.join(',') : o.only_to || '').trim();
+  if (raw) { const only = cleanEmails(raw); if (!only.length) throw Object.assign(new Error('That email address does not look right.'), { status: 400 }); return { to: only, one_time: true }; }
+  const extras = cleanEmails(o.extra_to), bad = (Array.isArray(o.extra_to) ? o.extra_to : String(o.extra_to || '').split(/[,;\s]+/)).filter(Boolean).length - extras.length;
+  if (bad > 0) throw Object.assign(new Error('One of the extra email addresses does not look right.'), { status: 400 });
+  return { to: [...new Set([...(primary ? [String(primary).toLowerCase()] : []), ...extras])], one_time: false };
+}
+export async function sendEach(list, subject, html, opts) { let r = { ok: false, error: 'no recipient' }; for (const to of testCtx.getStore() ? list.slice(0, 1) : list) r = await sendEmail(to, subject, html, opts); return r; } // a test goes to you once, however many people the real send would reach
 export async function sendEmail(to, subject, html, { replyTo, attachments = [], kind } = {}) {
   const T = testCtx.getStore();
   if (T) { const orig = to; to = T.to; subject = `[TEST] ${subject}`; T.sent++; html = String(html).replace(/<body[^>]*>/i, (m) => `${m}<div style="background:#fff3cd;border:1px solid #e6c200;color:#5a4a00;font:13px Arial,sans-serif;padding:8px 12px;text-align:center">TEST ONLY. This is what ${esc(orig || 'the customer')} would receive. Nothing was marked as sent.</div>`); }

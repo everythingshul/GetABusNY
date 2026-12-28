@@ -19,7 +19,7 @@
 <div id="serr" class="alert err" hidden></div><button class="btn btn-lime" id="go">Sign &amp; accept quote</button></form>
 <form id="qf" hidden style="margin-top:16px"><div class="field"><label for="qm">Your question</label><textarea id="qm" required></textarea></div><button class="btn btn-blue btn-sm">Send</button></form><div id="msg" class="alert" hidden></div>
 <p class="hint">By accepting you agree to our <a href="/terms" target="_blank">terms &amp; conditions</a>.</p></div>
-<p class="center noprint"><button class="btn btn-line btn-sm" onclick="print()">Print / save PDF</button></p>
+<p class="center noprint"><button class="btn btn-line btn-sm" onclick="open('/api/public/quote/'+location.pathname.split('/').pop()+'/pdf')">Print / save PDF</button></p>
 </div>
 <div id="nf" class="card center" hidden><h2>Quote not found</h2><p class="muted">This link may be wrong. Please call us.</p></div>
 </div></section>

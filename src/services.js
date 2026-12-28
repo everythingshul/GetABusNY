@@ -1,6 +1,6 @@
 // Business logic shared by public, admin, driver and bot routes.
 import { testCtx, cardFeeText, db, localDate, all, one, run, insert, update, tx, now, token, nextNumber, randomRef, nextSeq, totals, parse, getSetting, setSetting, log } from './db.js';
-import { sendEmail, emailShell, esc, money, BASE_URL, notifyOwner, sendSMS, smsRaw, smsConfigured, env } from './integrations.js';
+import { sendEach, mailPlan, sendEmail, emailShell, esc, money, BASE_URL, notifyOwner, sendSMS, smsRaw, smsConfigured, env } from './integrations.js';
 import { customerItinerary, finalDropoff, normItinerary, fromLegacy, summarize, itineraryText, itineraryHtml, KINDS, mapsDirUrl, cleanBuses, cleanMoreTrips, busSummary, busLabel } from './itinerary.js';
 import { quietUntil } from './zmanim.js';
 
@@ -137,10 +137,11 @@ export function moreTripsHtml(q) {
   return cleanMoreTrips(q.more_trips).map((tt, n) => `<p style="margin:18px 0 4px"><b>Trip ${n + 2}${tt.title ? `: ${esc(tt.title)}` : tt.purpose ? `: ${esc(tt.purpose)}` : ''}</b></p>
     <p style="margin:0 0 6px"><b>Depart:</b> ${fmtWhen(tt.depart_at)}${tt.return_at ? `<br><b>Return:</b> ${fmtWhen(tt.return_at)}` : ''}${tt.passengers ? `<br><b>Passengers:</b> ${tt.passengers}` : ''}${tt.buses.length ? `<br><b>Buses:</b> ${esc(busSummary(tt.buses, vehicleName))}` : ''}</p>${itineraryHtml(tt.itinerary, fmtWhen, { buses: tt.buses, nameOf: vehicleName })}`).join('');
 }
-export async function sendQuote(id, actor, { skip_email = false, skip_sms = false } = {}) {
+export async function sendQuote(id, actor, { skip_email = false, skip_sms = false, extra_to, only_to } = {}) {
   const q = one('SELECT * FROM quotes WHERE id=?', id);
   const c = customerOf(q.customer_id);
-  if (!c.email && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
+  const plan = mailPlan(c.email, { extra_to, only_to }); if (plan.one_time) { skip_email = false; skip_sms = true; }
+  if (!plan.to.length && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
   if (!q.total_cents) throw Object.assign(new Error('Quote total is $0, add pricing first.'), { status: 400 });
   const t = parse(q.trip, {});
   if (!finalDropoff(normItinerary(t.itinerary?.length ? t.itinerary : fromLegacy(t)))) throw Object.assign(new Error('Add the final drop-off address to the route before sending the quote.'), { status: 400 });
@@ -152,14 +153,16 @@ export async function sendQuote(id, actor, { skip_email = false, skip_sms = fals
      <p><b>Depart:</b> ${fmtWhen(t.depart_at)}<br><b>Return:</b> ${fmtWhen(t.return_at)}<br><b>Passengers:</b> ${t.passengers || '-'}${cleanBuses(t.buses).length ? `<br><b>Buses:</b> ${esc(busSummary(cleanBuses(t.buses), vehicleName))}` : ''}<br><b>Total:</b> ${money(q.total_cents)}</p>
      ${qIt.length ? `<p style="margin-bottom:4px"><b>${cleanMoreTrips(q.more_trips).length ? 'Trip 1: ' : ''}Your itinerary</b></p>${itineraryHtml(qIt, fmtWhen, { buses: cleanBuses(t.buses), nameOf: vehicleName })}` : ''}${moreTripsHtml(q)}
      <p>The quote is good until ${q.valid_until ? fmtDate(q.valid_until) : 'further notice'}. You can review the details, accept it, and ${q.pay_full ? 'pay online' : 'pay your deposit online'}.</p>`, { label: 'View & accept quote', url: link.quote(q) });
-  const r = skip_email ? { ok: true, status: 'not emailed' } : await sendEmail(c.email, `${unsent.length ? 'Updated quote' : 'Quote'} ${q.number} from ${getSetting('business_name')}`, html);
+  const subj = `${unsent.length ? 'Updated quote' : 'Quote'} ${q.number} from ${getSetting('business_name')}`;
+  if (plan.one_time) { const r1 = await sendEach(plan.to, subj, html); log(actor, 'quote.copy', 'quote', id, plan.to.join(', ')); return r1; } // a copy for someone else: nothing is marked sent
+  const r = skip_email ? { ok: true, status: 'not emailed' } : await sendEach(plan.to, subj, html);
   if (unsent.length) run('UPDATE quote_revisions SET sent_at=? WHERE quote_id=? AND sent_at IS NULL', now(), id);
   update('quotes', id, { status: 'sent', sent_at: now(), updated_at: now() });
   if (!skip_sms) textCustomer(q.customer_id, `${getSetting('business_name')}\nYour quote ${q.number} is ready:\n${link.quote(q)}`, 'quote_sent', { force: true }).catch(() => {});
   if (q.request_id) update('requests', q.request_id, { status: 'quoted', updated_at: now() });
   const days = nums(getSetting('fu_quote_days'));
   if (getSetting('fu_enabled') === '1' && !skip_email) days.forEach((n) => scheduleAuto('quote', id, 'quote_nudge', addDays(new Date(), n)));
-  log(actor, 'quote.sent', 'quote', id, skip_email ? 'marked sent, not emailed' : c.email);
+  log(actor, 'quote.sent', 'quote', id, skip_email ? 'marked sent, not emailed' : plan.to.join(', '));
   return r;
 }
 
@@ -233,25 +236,26 @@ function invoiceStopsHtml(i) {
     return `<p style="margin:${n ? 18 : 0}px 0 4px"><b>${multi ? `Trip ${n + 1}${n && t.title ? ': ' + esc(String(t.title).replace(/ \(trip \d+\)$/, '')) : ''}` : 'Itinerary'}</b></p>${buses.length > 1 ? `<p style="margin:0 0 4px"><b>Buses:</b> ${esc(busSummary(buses, vehicleName))}</p>` : ''}${itineraryHtml(it, fmtWhen, { buses, nameOf: vehicleName })}`;
   }).join('');
 }
-export async function sendInvoice(id, actor, { skip_email = false } = {}) {
+export async function sendInvoice(id, actor, { skip_email = false, extra_to, only_to } = {}) {
   recalcInvoice(id);
   let i = one('SELECT * FROM invoices WHERE id=?', id);
   const c = customerOf(i.customer_id);
-  if (!c.email && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
-  if (i.status === 'draft') update('invoices', id, { status: 'sent', sent_at: now() });
+  const plan = mailPlan(c.email, { extra_to, only_to }), once = plan.one_time; if (once) skip_email = false;
+  if (!plan.to.length && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
+  if (i.status === 'draft' && !once) update('invoices', id, { status: 'sent', sent_at: now() });
   recalcInvoice(id);
   i = one('SELECT * FROM invoices WHERE id=?', id);
   const due = !i.pay_full && i.deposit_cents && i.amount_paid_cents < i.deposit_cents ? `Deposit due now: <b>${money(i.deposit_cents - i.amount_paid_cents)}</b><br>` : '';
-  const r = skip_email ? { ok: true, status: 'not emailed' } : await sendEmail(c.email, `Invoice ${i.number} - ${money(invoiceBalance(i))} due`, emailShell(`Invoice ${i.number}`,
+  const r = skip_email ? { ok: true, status: 'not emailed' } : await sendEach(plan.to, `Invoice ${i.number} - ${money(invoiceBalance(i))} due`, emailShell(`Invoice ${i.number}`,
     `<p>Hi ${esc(c.name.split(' ')[0])},</p><p>${esc(i.title || 'Charter service')}</p>
      <p>Total: <b>${money(i.total_cents)}</b><br>Paid: ${money(i.amount_paid_cents)}<br>Balance: <b>${money(invoiceBalance(i))}</b><br>${due}Due date: ${i.due_date ? fmtDate(i.due_date) : 'on receipt'}</p>${invoiceStopsHtml(i)}${i.cc_fee_on && (i.cc_fee_pct || i.cc_fee_flat_cents) ? `<p style="font-size:13px;color:#5b6b78">${esc(cardFeeText(i, money))}</p>` : ''}`, { label: 'View invoice', url: link.pay(i) }));
-  if (!skip_email && !one("SELECT 1 x FROM followups WHERE entity_type='invoice' AND entity_id=? AND auto=1", id) && getSetting('fu_enabled') === '1' && i.due_date) {
+  if (!skip_email && !once && !one("SELECT 1 x FROM followups WHERE entity_type='invoice' AND entity_id=? AND auto=1", id) && getSetting('fu_enabled') === '1' && i.due_date) {
     const due0 = new Date(i.due_date + 'T14:00:00Z');
     nums(getSetting('fu_invoice_before_days')).forEach((n) => scheduleAuto('invoice', id, 'invoice_reminder', addDays(due0, -n)));
     scheduleAuto('invoice', id, 'invoice_reminder', due0);
     nums(getSetting('fu_invoice_after_days')).forEach((n) => scheduleAuto('invoice', id, 'invoice_reminder', addDays(due0, n)));
   }
-  log(actor, 'invoice.sent', 'invoice', id, skip_email ? 'marked sent, not emailed' : c.email);
+  log(actor, once ? 'invoice.copy' : 'invoice.sent', 'invoice', id, skip_email ? 'marked sent, not emailed' : plan.to.join(', '));
   return r;
 }
 
@@ -391,10 +395,11 @@ export async function sendDriverLink(driver_id, via = 'email') {
   if (via === 'sms') return sendSMS(d.phone, `Get A Bus NY driver portal (no password needed):\n${url}`, { kind: 'driver_link' });
   return sendEmail(d.email, 'Your Get A Bus NY driver portal link', emailShell('Your driver portal', `<p>Hi ${esc(d.name.split(' ')[0])}, this link shows your assigned trips and customer contact info on the day of the trip. No password needed, don't share it.</p>`, { label: 'Open driver portal', url }));
 }
-export async function sendTripConfirmation(trip_id) {
+export async function sendTripConfirmation(trip_id, o = {}) {
   const t = tripDetail(trip_id);
-  if (!t.customer.email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
-  return sendEmail(t.customer.email, `Trip confirmation ${t.ref} - ${fmtWhen(t.depart_at)}`, emailShell('Your trip is confirmed',
+  const plan = mailPlan(t.customer.email, o);
+  if (!plan.to.length) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
+  return sendEach(plan.to, `Trip confirmation ${t.ref} - ${fmtWhen(t.depart_at)}`, emailShell('Your trip is confirmed',
     `<p>Hi ${esc(t.customer.name.split(' ')[0])}, here are your trip details.</p>
      <p>${t.purpose ? `<b>Trip:</b> ${esc(t.purpose)}<br>` : ''}<b>Depart:</b> ${fmtWhen(t.depart_at)}<br><b>Return:</b> ${fmtWhen(t.return_at)}<br><b>Passengers:</b> ${t.passengers || '-'}<br><b>Vehicle:</b> ${esc(t.vehicle?.name || 'To be assigned')}</p>
      <p style="margin-bottom:4px"><b>Your itinerary</b></p>${itineraryHtml(t.itinerary, fmtWhen)}

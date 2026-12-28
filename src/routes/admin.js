@@ -14,7 +14,7 @@ import { chatAdminRouter } from '../chesky.js';
 import { listTexts, saveTexts, PAGE_LABELS } from '../content.js';
 import { analyticsRange } from '../report.js';
 import { allLabels, allLinks, createLabel, updateLabel, deleteLabel, setLabels, PALETTE, LABEL_TYPES } from '../labels.js';
-import { syncPaymentToLedger, ledgerList, ledgerCreate, ledgerUpdate, ledgerDelete, ledgerAttach, ledgerFile, ledgerRemoveFile, ledgerMaaser, invoicePdf, quickPayment, ledgerOptions } from '../ledger.js';
+import { syncPaymentToLedger, ledgerList, ledgerCreate, ledgerUpdate, ledgerDelete, ledgerAttach, ledgerFile, ledgerRemoveFile, ledgerMaaser, invoicePdf, quotePdf, quickPayment, ledgerOptions } from '../ledger.js';
 import { bannerAdminRouter } from '../banner.js';
 import { recordTerminalIntent } from '../services.js';
 import { chargeInvoice, removeCard, cardOf, saveCardFromPayment, saveCardFromSetup } from '../cards.js';
@@ -191,7 +191,7 @@ admin.get('/customers/:id/history', wrap((req) => ({
 // ---------- actions ----------
 admin.post('/requests/manual', wrap((req) => S.createRequest(req.body || {}, 'admin')));
 admin.post('/requests/:id/quote', wrap((req) => ({ quote_id: S.quoteFromRequest(Number(req.params.id)) })));
-admin.post('/quotes/:id/send', wrap(async (req) => { S.recalcQuote(req.params.id); const r = await S.sendQuote(Number(req.params.id), req.user.email, { skip_email: !!req.body?.skip_email, skip_sms: !!req.body?.skip_sms }); return { ok: true, email: r }; }));
+admin.post('/quotes/:id/send', wrap(async (req) => { S.recalcQuote(req.params.id); const r = await S.sendQuote(Number(req.params.id), req.user.email, { skip_email: !!req.body?.skip_email, skip_sms: !!req.body?.skip_sms, extra_to: req.body?.extra_to, only_to: req.body?.only_to }); return { ok: true, email: r }; }));
 // Staff can accept for a customer without an online signature (paper, phone, trusted repeat customer). The reason is logged and a record shows on Contracts.
 admin.post('/quotes/:id/accept', wrap((req) => {
   const id = Number(req.params.id), reason = String(req.body?.reason || '').trim().slice(0, 300), who = String(req.body?.signed_by || '').trim().slice(0, 100);
@@ -210,7 +210,7 @@ admin.post('/quotes/:id/duplicate', wrap((req) => {
 }));
 admin.get('/quotes/:id/link', wrap((req) => ({ url: S.link.quote(one('SELECT token FROM quotes WHERE id=?', req.params.id)) })));
 
-admin.post('/invoices/:id/send', wrap(async (req) => ({ ok: true, email: await S.sendInvoice(Number(req.params.id), req.user.email, { skip_email: !!req.body?.skip_email }) })));
+admin.post('/invoices/:id/send', wrap(async (req) => ({ ok: true, email: await S.sendInvoice(Number(req.params.id), req.user.email, { skip_email: !!req.body?.skip_email, extra_to: req.body?.extra_to, only_to: req.body?.only_to }) })));
 admin.get('/invoices/:id/link', wrap((req) => ({ url: S.link.pay(one('SELECT token FROM invoices WHERE id=?', req.params.id)) })));
 admin.get('/invoices/:id/payments', wrap((req) => all('SELECT * FROM payments WHERE invoice_id=? ORDER BY id', req.params.id)));
 // Fix a payment that was typed in by hand (cash, check, Zelle...). Card payments come from Stripe and are changed by refunds.
@@ -265,6 +265,7 @@ admin.delete('/ledger/:id', wrap((req) => trashRecord('ledger', Number(req.param
 admin.post('/ledger/:id/file', express.raw({ type: ['application/pdf', 'image/*'], limit: '10mb' }), wrap((req) => { ledgerAttach(Number(req.params.id), req.body, decodeURIComponent(String(req.headers['x-file-name'] || '')), req.user.email); return { ok: true }; }));
 admin.delete('/ledger/:id/file', wrap((req) => { ledgerRemoveFile(Number(req.params.id), req.user.email); return { ok: true }; }));
 admin.get('/ledger/:id/file', (req, res) => { const f = ledgerFile(Number(req.params.id)); if (!f) return res.status(404).json({ error: 'No file attached' }); res.setHeader('Content-Type', f.type); res.setHeader('Content-Disposition', `inline; filename="${f.name.replace(/[^\x20-\x7e]/g, '_')}"`); res.setHeader('X-Content-Type-Options', 'nosniff'); res.sendFile(f.path); });
+admin.get('/quotes/:id/pdf', async (req, res) => { try { const q = one('SELECT number FROM quotes WHERE id=?', req.params.id); if (!q) return res.status(404).json({ error: 'Quote not found' }); const buf = await quotePdf(Number(req.params.id)); res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `inline; filename="${q.number}.pdf"`); res.send(buf); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
 admin.get('/invoices/:id/pdf', async (req, res) => { try { const i = one('SELECT number FROM invoices WHERE id=?', req.params.id); if (!i) return res.status(404).json({ error: 'Invoice not found' }); const buf = await invoicePdf(Number(req.params.id)); res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `inline; filename="${i.number}.pdf"`); res.send(buf); } catch (e) { res.status(e.status || 500).json({ error: e.message }); } });
 admin.post('/payments/quick', wrap((req) => quickPayment(req.body || {}, req.user.email)));
 admin.get('/payments', wrap(() => all('SELECT p.*, i.number invoice_number, c.id customer_id, c.name customer_name FROM payments p JOIN invoices i ON i.id=p.invoice_id LEFT JOIN customers c ON c.id=i.customer_id ORDER BY p.id DESC LIMIT 300')));
@@ -273,7 +274,7 @@ admin.get('/trips/:id/detail', wrap((req) => ({ ...S.tripDetail(Number(req.param
 admin.post('/trips/:id/quote', wrap((req) => S.quoteFromTrip(Number(req.params.id))));
 admin.post('/trips/:id/text-driver', wrap(async (req) => { const r = await S.textDriverTrip(Number(req.params.id)); if (!r?.ok) throw bad(r?.error || 'The text did not send.'); return { ok: true }; }));
 admin.post('/trips/:id/driver-info', wrap(async (req) => ({ ok: true, result: await S.sendDriverInfo(Number(req.params.id), { to: (Array.isArray(req.body?.to) ? req.body.to : ['customer']).filter((x) => ['customer', 'contact'].includes(x)), email: req.body?.email !== false, sms: req.body?.sms !== false }) })));
-admin.post('/trips/:id/confirm-email', wrap(async (req) => ({ ok: true, email: await S.sendTripConfirmation(Number(req.params.id)) })));
+admin.post('/trips/:id/confirm-email', wrap(async (req) => ({ ok: true, email: await S.sendTripConfirmation(Number(req.params.id), { extra_to: req.body?.extra_to, only_to: req.body?.only_to }) })));
 admin.post('/trips/:id/invoice', wrap((req) => {
   const t = one('SELECT * FROM trips WHERE id=?', req.params.id);
   const items = [{ desc: t.title || 'Charter service', qty: 1, unit_cents: t.price_cents || 0 }];
@@ -338,7 +339,7 @@ admin.post('/route-estimate', wrap(async (req) => {
 // ---------- contracts / e-signature ----------
 admin.get('/contracts', wrap(() => all("SELECT k.id,(k.pdf_file IS NOT NULL AND k.pdf_file<>'') has_pdf,k.number,k.status,k.total_cents,k.signer_name,k.signed_at,k.sent_at,k.created_at,k.trip_id,k.customer_id,c.name customer_name, t.ref trip_ref FROM contracts k LEFT JOIN customers c ON c.id=k.customer_id LEFT JOIN trips t ON t.id=k.trip_id ORDER BY k.id DESC LIMIT 300")));
 admin.post('/contracts', wrap((req) => { const k = createContract({ quote_id: req.body?.quote_id, trip_id: req.body?.trip_id }); log(req.user.email, 'contract.created', 'contract', k.id); return { id: k.id }; }));
-admin.post('/contracts/:id/send', wrap(async (req) => ({ ok: true, email: await sendContract(Number(req.params.id)) })));
+admin.post('/contracts/:id/send', wrap(async (req) => ({ ok: true, email: await sendContract(Number(req.params.id), { extra_to: req.body?.extra_to, only_to: req.body?.only_to }) })));
 admin.get('/contracts/:id/link', wrap((req) => ({ url: `${integ_base()}/contract/${one('SELECT token FROM contracts WHERE id=?', req.params.id)?.token}` })));
 admin.post('/contracts/:id/override', wrap((req) => {
   const k = one('SELECT * FROM contracts WHERE id=?', req.params.id); if (!k) throw bad('Not found', 404);

@@ -3,6 +3,7 @@ import { customerItinerary, finalDropoff, normItinerary, cleanBuses, cleanMoreTr
 import { localDate, all, one, run, update, insert, now, getSetting, getJSON, parse, log, cardFeeText, cardFee } from '../db.js';
 import { limit, signLink, linkOk } from '../auth.js';
 import { requireHuman, issueChallenge } from '../human.js';
+import { quotePdf } from '../ledger.js';
 import { saveCardFromPayment, saveCardFromSetup } from '../cards.js';
 import { createRequest, acceptQuote, recordPayment, invoiceBalance, recalcInvoice, runFollowups, recordAuthorization, recordTerminalIntent, markCaptured, markReleased, handleInboundText } from '../services.js';
 import { CARD_CONSENT, createTerminalIntent, createSetupIntent, getPaymentIntent, getSetupIntent, stripeCustomerFor, verifyStripe, env, status as integ, notifyOwner, money } from '../integrations.js';
@@ -87,6 +88,10 @@ const quoteView = (q) => {
     revisions: all('SELECT revision, changed_at, reason, changes, total_before, total_after FROM quote_revisions WHERE quote_id=? ORDER BY revision DESC LIMIT 5', q.id).map((r) => ({ ...r, changes: parse(r.changes, []).filter((c) => c.label !== 'Note to customer') })),
   };
 };
+pub.get('/quote/:token/pdf', limit('qpdf', 60, 3600000), async (req, res) => {
+  const q = one('SELECT id, number, status FROM quotes WHERE token=?', req.params.token); if (!q || q.status === 'draft') return fail(res, 404, 'Quote not found');
+  try { const buf = await quotePdf(q.id); res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `inline; filename="${q.number}.pdf"`); res.send(buf); } catch (e) { fail(res, e.status || 500, e.message); }
+});
 pub.get('/quote/:token', (req, res) => {
   const q = one('SELECT * FROM quotes WHERE token=?', req.params.token);
   if (!q) return fail(res, 404, 'Quote not found');

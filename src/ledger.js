@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { cleanBuses, busSummary, customerItinerary, normItinerary, KINDS } from './itinerary.js';
+import { cleanMoreTrips, cleanBuses, busSummary, customerItinerary, normItinerary, KINDS } from './itinerary.js';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { all, one, run, insert, update, now, token, randomRef, nextSeq, totals, parse, getSetting, localDate, log, cardFeeText } from './db.js';
 import { invoiceTrips, recalcInvoice, recordPayment, sendInvoice, textCustomer, ensureCustomer, link, invoiceBalance, fmtDate } from './services.js';
@@ -151,12 +151,8 @@ export function ledgerRemoveFile(id, actor) {
 // ---- invoice PDF (the document attached to every payment that came through an invoice)
 const win = (s) => String(s ?? '').replace(/[^\x20-\x7E -ÿ]/g, '?');
 const usd = (c) => (Number(c || 0) / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
-export async function invoicePdf(invoice_id) {
-  const i = one('SELECT * FROM invoices WHERE id=?', invoice_id); if (!i) throw bad('Invoice not found', 404);
-  const c = one('SELECT name, company, email, phone, address FROM customers WHERE id=?', i.customer_id) || {};
-  const items = parse(i.items, []), pays = all("SELECT * FROM payments WHERE invoice_id=? AND status='succeeded' ORDER BY id", i.id);
-  const trip = i.trip_id ? one('SELECT purpose, depart_at, return_at, passengers, itinerary FROM trips WHERE id=?', i.trip_id) : null;
-  const stops = trip ? customerItinerary(normItinerary(parse(trip.itinerary, []))) : [];
+async function renderPdf(d) {
+  const { i, c, items, pays, quote } = d, label = quote ? 'Quote' : 'Invoice';
   const doc = await PDFDocument.create(); const font = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
   let logoImg = null; try { logoImg = await doc.embedPng(fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'public', 'img', 'logo.png'))); } catch { /* the name is printed instead */ }
   const W = 612, H = 792, L = 48, R = 564, BOT = 72;
@@ -174,14 +170,14 @@ export async function invoicePdf(invoice_id) {
       let ry = y + 2; t(biz, { x: R, right: true, size: 11, f: bold, at: ry }); ry -= 13;
       for (const ln of [addr, phone, email, site]) if (ln) { t(ln, { x: R, right: true, size: 9.5, color: grey, at: ry }); ry -= 12; }
       y -= 56; page.drawRectangle({ x: L, y: y, width: R - L, height: 2.5, color: lime }); y -= 30;
-    } else { t(`${biz}   Invoice ${i.number}`, { size: 9, color: grey }); y -= 8; page.drawRectangle({ x: L, y, width: R - L, height: 0.8, color: rule }); y -= 24; }
+    } else { t(`${biz}   ${label} ${i.number}`, { size: 9, color: grey }); y -= 8; page.drawRectangle({ x: L, y, width: R - L, height: 0.8, color: rule }); y -= 24; }
   };
   const need = (h) => { if (y - h < BOT) header(false); };
   header(true);
 
   // title and status
-  t('INVOICE', { size: 28, f: bold }); const paid = i.status === 'paid', void_ = i.status === 'void';
-  const stText = void_ ? 'VOID' : paid ? 'PAID' : i.status === 'partial' ? 'PARTIALLY PAID' : 'PAYMENT DUE', stCol = void_ ? grey : paid ? green : navy;
+  t(label.toUpperCase(), { size: 28, f: bold }); const paid = !quote && i.status === 'paid', void_ = i.status === 'void';
+  const stText = quote ? d.status : void_ ? 'VOID' : paid ? 'PAID' : i.status === 'partial' ? 'PARTIALLY PAID' : 'PAYMENT DUE', stCol = void_ ? grey : paid || (quote && i.status === 'accepted') ? green : navy;
   { const sw = wid(stText, 10, bold) + 22; page.drawRectangle({ x: R - sw, y: y - 6, width: sw, height: 22, borderColor: stCol, borderWidth: 1.4 }); t(stText, { x: R - sw / 2, center: true, size: 10, f: bold, color: stCol, at: y }); }
   y -= 28;
 
@@ -189,13 +185,13 @@ export async function invoicePdf(invoice_id) {
   const top = y; const bt = [c.name, c.company, c.address, c.email, c.phone].filter(Boolean);
   t('BILL TO', { size: 8.5, f: bold, color: grey }); y -= 14; t(bt[0] || '', { size: 12, f: bold }); y -= 14; for (const ln of bt.slice(1)) { for (const w of wrap(ln, 10, 250)) { t(w, { color: grey }); y -= 13; } }
   const leftEnd = y; y = top;
-  const kv = [['Invoice number', i.number], ['Invoice date', fmtDate(String(i.sent_at || i.created_at).slice(0, 10))], ['Due date', i.due_date ? fmtDate(i.due_date) : 'On receipt']];
+  const kv = quote ? [['Quote number', i.number], ['Quote date', fmtDate(String(i.sent_at || i.created_at).slice(0, 10))], ['Valid until', i.valid_until ? fmtDate(i.valid_until) : 'Further notice']] : [['Invoice number', i.number], ['Invoice date', fmtDate(String(i.sent_at || i.created_at).slice(0, 10))], ['Due date', i.due_date ? fmtDate(i.due_date) : 'On receipt']];
   for (const [k, v] of kv) { t(k, { x: 340, color: grey }); t(v, { x: R, right: true, f: bold }); y -= 15; }
-  y -= 4; page.drawRectangle({ x: 330, y: y - 8, width: R - 330, height: 26, color: pale }); t('Balance due', { x: 340, f: bold, at: y - 1 }); t(usd(invoiceBalance(i)), { x: R - 10, right: true, size: 13, f: bold, at: y - 2 }); y -= 22;
+  y -= 4; page.drawRectangle({ x: 330, y: y - 8, width: R - 330, height: 26, color: pale }); t(quote ? 'Quote total' : 'Balance due', { x: 340, f: bold, at: y - 1 }); t(usd(quote ? i.total_cents : invoiceBalance(i)), { x: R - 10, right: true, size: 13, f: bold, at: y - 2 }); y -= 22;
   y = Math.min(y, leftEnd) - 12;
 
   // trips: one box each, so a quote with several trips shows them all, with their buses
-  const tripsOnInvoice = invoiceTrips(i);
+  const tripsOnInvoice = d.trips;
   const vnm = (id) => one('SELECT name FROM vehicles WHERE id=?', id)?.name || '';
   tripsOnInvoice.forEach((tr, n) => {
     const stops2 = customerItinerary(normItinerary(parse(tr.itinerary, []))), buses = cleanBuses(tr.buses), mixed = new Set(buses.map((b) => vnm(b.vehicle_id))).size > 1;
@@ -228,15 +224,17 @@ export async function invoicePdf(invoice_id) {
   const row2 = (l, v, o = {}) => { need(20); t(l, { x: 340, f: o.f || font, color: o.color || navy, size: o.size || 10 }); t(v, { x: R - 10, right: true, f: o.f || font, color: o.color || navy, size: o.size || 10 }); y -= o.gap || 16; };
   row2('Subtotal', usd(i.subtotal_cents)); if (i.tax_cents) row2(`Tax (${i.tax_rate}%)`, usd(i.tax_cents)); if (i.gratuity_cents) row2('Gratuity', usd(i.gratuity_cents));
   page.drawRectangle({ x: 330, y: y + 12, width: R - 330, height: 0.8, color: navy }); y -= 4;
-  row2('Total', usd(i.total_cents), { f: bold, size: 11.5, gap: 18 });
-  if (i.amount_paid_cents) row2('Amount paid', `- ${usd(i.amount_paid_cents)}`, { color: green });
-  y -= 6; need(30); page.drawRectangle({ x: 330, y: y - 9, width: R - 330, height: 26, color: lime }); t('Balance due', { x: 340, f: bold, size: 11, at: y - 1 }); t(usd(invoiceBalance(i)), { x: R - 10, right: true, f: bold, size: 13, at: y - 2 }); y -= 30;
+  if (!quote) row2('Total', usd(i.total_cents), { f: bold, size: 11.5, gap: 18 });
+  if (!quote && i.amount_paid_cents) row2('Amount paid', `- ${usd(i.amount_paid_cents)}`, { color: green });
+  y -= 6; need(30); page.drawRectangle({ x: 330, y: y - 9, width: R - 330, height: 26, color: lime }); t(quote ? 'Total' : 'Balance due', { x: 340, f: bold, size: 11, at: y - 1 }); t(usd(quote ? i.total_cents : invoiceBalance(i)), { x: R - 10, right: true, f: bold, size: 13, at: y - 2 }); y -= 30;
+  if (quote && d.deposit_cents) { y -= 2; row2('Deposit to book', usd(d.deposit_cents), { color: grey }); y -= 10; }
 
   // payments received
-  if (pays.length) { need(40 + pays.length * 14); t('PAYMENTS RECEIVED', { size: 8.5, f: bold, color: grey }); y -= 14; for (const p of pays) { t(`${fmtDate(localDate(new Date(p.created_at)))}   ${methodLabel(p.method, p.stripe_pi)}${p.reference ? '   ' + p.reference : ''}`, { color: grey }); t(usd(p.amount_cents), { x: R - 10, right: true }); y -= 14; } y -= 8; }
+  if (!quote && pays.length) { need(40 + pays.length * 14); t('PAYMENTS RECEIVED', { size: 8.5, f: bold, color: grey }); y -= 14; for (const p of pays) { t(`${fmtDate(localDate(new Date(p.created_at)))}   ${methodLabel(p.method, p.stripe_pi)}${p.reference ? '   ' + p.reference : ''}`, { color: grey }); t(usd(p.amount_cents), { x: R - 10, right: true }); y -= 14; } y -= 8; }
   // how to pay, fee notice, notes
   const blocks = [];
-  if (!paid && !void_) { blocks.push(['HOW TO PAY', `Pay securely online by card at ${link.pay(i)}. To pay another way, call us at ${phone || 'the number above'}.`]); }
+  if (quote) { if (i.status !== 'accepted' && i.status !== 'declined') blocks.push(['TO ACCEPT', `Review and accept this quote online at ${link.quote(i)}${d.deposit_cents ? `, then pay the ${usd(d.deposit_cents)} deposit to book your trip` : ''}. Questions? Call us at ${phone || 'the number above'}.`]); }
+  else if (!paid && !void_) { blocks.push(['HOW TO PAY', `Pay securely online by card at ${link.pay(i)}. To pay another way, call us at ${phone || 'the number above'}.`]); }
   if (i.cc_fee_on && (i.cc_fee_pct || i.cc_fee_flat_cents)) blocks.push(['CARD PAYMENTS', cardFeeText(i, usd)]);
   if (i.notes) blocks.push(['NOTES', String(i.notes)]);
   for (const [h, body] of blocks) { const lines = wrap(body, 9.5, R - L); need(24 + lines.length * 12); t(h, { size: 8.5, f: bold, color: grey }); y -= 13; for (const ln of lines) { t(ln, { size: 9.5 }); y -= 12; } y -= 10; }
@@ -250,6 +248,21 @@ export async function invoicePdf(invoice_id) {
     const pn = `Page ${n + 1} of ${pages.length}`; pg.drawText(pn, { x: R - wid(pn, 8), y: 26, size: 8, font, color: grey });
   });
   return Buffer.from(await doc.save());
+}
+
+export async function invoicePdf(invoice_id) {
+  const i = one('SELECT * FROM invoices WHERE id=?', invoice_id); if (!i) throw bad('Invoice not found', 404);
+  const c = one('SELECT name, company, email, phone, address FROM customers WHERE id=?', i.customer_id) || {};
+  return renderPdf({ i, c, items: parse(i.items, []), pays: all("SELECT * FROM payments WHERE invoice_id=? AND status='succeeded' ORDER BY id", i.id), trips: invoiceTrips(i) });
+}
+/** A quote printed on the same professional layout as an invoice. */
+export async function quotePdf(quote_id) {
+  const q = one('SELECT * FROM quotes WHERE id=?', quote_id); if (!q) throw bad('Quote not found', 404);
+  const c = one('SELECT name, company, email, phone, address FROM customers WHERE id=?', q.customer_id) || {};
+  const t = parse(q.trip, {}); const asRow = (x, title) => ({ title, purpose: x.purpose, depart_at: x.depart_at, passengers: x.passengers, itinerary: JSON.stringify(x.itinerary || []), buses: JSON.stringify(x.buses || []) });
+  const trips = [asRow(t, q.title), ...cleanMoreTrips(q.more_trips).map((m, n) => asRow(m, m.title || `${q.title || 'Trip'} (trip ${n + 2})`))].filter((x) => parse(x.itinerary, []).length);
+  const status = { accepted: 'ACCEPTED', declined: 'DECLINED', draft: 'DRAFT', expired: 'EXPIRED' }[q.status] || 'QUOTE';
+  return renderPdf({ quote: true, status, i: q, c, items: parse(q.items, []), pays: [], trips, deposit_cents: q.pay_full ? 0 : Math.round((q.total_cents * (q.deposit_pct || 0)) / 100) });
 }
 
 // ---- take a payment that is not part of a trip: it becomes a one-line invoice, so receipts, refunds, the pay page and the ledger all work
