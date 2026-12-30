@@ -42,6 +42,13 @@ try {
   assert.equal((await call('GET', `/admin/invoices/${inv.id}`)).body.cc_emails, 'ap@example.com', 'remembered on the invoice too');
   const inv2 = (await call('POST', '/admin/invoices', { customer_id: cust, title: 'Inv2', items: [{ desc: 'Bus', qty: 1, unit_cents: 90000 }], tax_rate: 0 })).body;
   r = await call('POST', `/admin/invoices/${inv2.id}/send`, { only_to: 'copy@example.com' }); assert.equal(r.status, 200); assert.equal((await call('GET', `/admin/invoices/${inv2.id}`)).body.status, 'draft', 'one-time invoice copy leaves it a draft');
+  // the email signature from Settings is added to customer emails, with links, and not to the owner's own alerts
+  assert.equal((await call('PUT', '/admin/settings', { email_signature: 'Isaac Newman\nGet A Bus NY\nisaac@getabusny.com\nhttps://getabusny.com' })).status, 200);
+  const q3 = (await call('POST', '/admin/quotes', { customer_id: cust, title: 'Sig', items: [{ desc: 'Bus', qty: 1, unit_cents: 50000 }], tax_rate: 0, trip })).body;
+  await call('POST', `/admin/quotes/${q3.id}/send`, { skip_sms: true });
+  const { DatabaseSync } = await import('node:sqlite'); const dbr = new DatabaseSync(path.join(dir, 't.db'), { readOnly: true });
+  const mail = dbr.prepare("SELECT html FROM outbox WHERE to_addr='rita@example.com' ORDER BY id DESC LIMIT 1").get(); dbr.close();
+  assert.ok(/Isaac Newman/.test(mail.html), 'the signature is in the customer email'); assert.match(mail.html, /mailto:isaac@getabusny\.com/); assert.match(mail.html, /Isaac Newman<br>Get A Bus NY/); assert.match(mail.html, /href="https:\/\/getabusny\.com"/);
   // the printed quote is a real PDF in the invoice layout
   r = await call('GET', `/admin/quotes/${q.id}/pdf`); assert.equal(r.status, 200); assert.match(r.ct, /pdf/); assert.equal(r.body.subarray(0, 4).toString(), '%PDF'); assert.ok(r.body.length > 2500);
   const tok = (await call('GET', `/admin/quotes/${q.id}`)).body.token;

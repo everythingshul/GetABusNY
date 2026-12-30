@@ -20,14 +20,20 @@ export const money = (c) => (Number(c || 0) / 100).toLocaleString('en-US', { sty
 
 /** Absolute, public address of the logo. A localhost address cannot load in anyone's inbox. */
 const LOGO_URL = () => { const b = BASE_URL(); return `${/localhost|127\.0\.0\.1/.test(b) ? (process.env.RENDER_EXTERNAL_URL || 'https://getabusny.com') : b}/img/logo.png`; };
-export function emailShell(title, bodyHtml, cta) {
+/** The signature from Settings, as email-safe HTML (line breaks kept, web and email addresses made clickable). */
+export function signatureHtml() {
+  const raw = String(getSetting('email_signature') || '').trim(); if (!raw) return '';
+  const h = esc(raw).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" style="color:#0078c0">$1</a>').replace(/([\w.+-]+@[\w-]+\.[\w.-]+\w)/g, (m, e, off, str) => (str.slice(Math.max(0, off - 6), off).includes('href') || str[off - 1] === '>' ? m : `<a href="mailto:${e}" style="color:#0078c0">${e}</a>`)).replace(/\r?\n/g, '<br>');
+  return `<p style="margin:26px 0 0;padding-top:14px;border-top:1px solid #dfe6ec;font-size:14px;line-height:1.5;color:#10222f">${h}</p>`;
+}
+export function emailShell(title, bodyHtml, cta, { nosig = false } = {}) {
   const biz = esc(getSetting('business_name'));
   return `<!doctype html><html><body style="margin:0;background:#eef3f7;font-family:Arial,Helvetica,sans-serif;color:#10222f">
 <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
 <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border-radius:10px;overflow:hidden">
 <tr><td style="padding:20px 28px;border-bottom:4px solid #94bf33"><img src="${LOGO_URL()}" alt="${biz}" width="190" height="44" style="display:block;border:0;height:44px;width:auto;max-width:190px"></td></tr>
 <tr><td style="padding:28px;font-size:15px;line-height:1.55"><h2 style="margin:0 0 14px;font-size:20px">${esc(title)}</h2>${bodyHtml}
-${cta ? `<p style="margin:24px 0 6px"><a href="${cta.url}" style="background:#0078c0;color:#fff;text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:bold;display:inline-block">${esc(cta.label)}</a></p>` : ''}
+${cta ? `<p style="margin:24px 0 6px"><a href="${cta.url}" style="background:#0078c0;color:#fff;text-decoration:none;padding:12px 22px;border-radius:6px;font-weight:bold;display:inline-block">${esc(cta.label)}</a></p>` : ''}${nosig ? '' : signatureHtml()}
 </td></tr>
 <tr><td style="padding:16px 28px;background:#10222f;color:#b8c7d3;font-size:12px">${biz} &middot; ${esc(getSetting('phone'))} &middot; ${esc(getSetting('email'))}</td></tr>
 </table></td></tr></table></body></html>`;
@@ -93,7 +99,7 @@ export async function sendEmail(to, subject, html, { replyTo, attachments = [], 
 export const smsConfigured = () => !!(env('SMS_API_BASE') && env('SMS_API_KEY'));
 const tenDigits = (p) => String(p || '').replace(/\D/g, '').replace(/^1(\d{10})$/, '$1');
 export async function smsRaw(to, body) {
-  if (testCtx.getStore()) { const r = await sendEmail(null, 'Test text message', emailShell('Test text message', `<p>This text would go to <b>${esc(to)}</b>:</p><pre style="white-space:pre-wrap;font:15px Arial,sans-serif;background:#f1f5f8;border-radius:10px;padding:14px">${esc(body)}</pre>`)); return { ok: r.ok, error: r.error }; }
+  if (testCtx.getStore()) { const r = await sendEmail(null, 'Test text message', emailShell('Test text message', `<p>This text would go to <b>${esc(to)}</b>:</p><pre style="white-space:pre-wrap;font:15px Arial,sans-serif;background:#f1f5f8;border-radius:10px;padding:14px">${esc(body)}</pre>`, null, { nosig: true })); return { ok: r.ok, error: r.error }; }
   if (!smsConfigured()) return { ok: false, error: 'SMS not configured' };
   try {
     const r = await fetch(`${env('SMS_API_BASE').replace(/\/$/, '')}/v1/messages/send`, {
@@ -141,7 +147,7 @@ export async function notifyOwner(subject, text, event = 'general') {
   // If an alerts address is set in Settings, every alert email goes there once, instead of to each admin's own email.
   const extra = String(getSetting('notify_email') || '').trim();
   let wantEmail = false;
-  const html = emailShell(subject, `<p>${esc(text).replace(/\n/g, '<br>')}</p>`, { label: 'Open admin', url: `${BASE_URL()}/admin` });
+  const html = emailShell(subject, `<p>${esc(text).replace(/\n/g, '<br>')}</p>`, { label: 'Open admin', url: `${BASE_URL()}/admin` }, { nosig: true });
   for (const u of users) {
     const p = adminPrefs(u)[event] || adminPrefs(u).general;
     if (p.email && u.email) { if (extra) wantEmail = true; else await sendEmail(u.email, subject, html, { kind: 'admin_alert' }); }

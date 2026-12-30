@@ -145,6 +145,7 @@ export const DEFAULT_SETTINGS = {
   timezone: 'America/New_York',
   email_from: '',
   notify_email: '',
+  email_signature: '',
   // follow-up automation (days; empty = off)
   fu_quote_days: '2,5,10',
   fu_invoice_before_days: '3',
