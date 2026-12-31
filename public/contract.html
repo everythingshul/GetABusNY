@@ -36,7 +36,7 @@ try{const k=await api('/contract/'+tok);$('#view').hidden=false;
  const mts=k.more_trips||[];
  $('#stops').innerHTML=stopsHtml(k.itinerary,t.bus_list)+(mts.length?'':'');
  if(mts.length){{const h=$('#stops').previousElementSibling;if(h)h.textContent='Trip 1: Itinerary';}$('#stops').insertAdjacentHTML('afterend',mts.map((m,n)=>`<h3 style="margin-top:22px">Trip ${n+2}${m.title?': '+esc(m.title):m.purpose?': '+esc(m.purpose):''}</h3><p class="muted" style="margin:0 0 6px">Departure ${fmtWhen(m.depart_at)}${m.return_at?' · Return '+fmtWhen(m.return_at):''}${m.passengers?' · '+m.passengers+' passengers':''}${m.buses_text?'<br><b>Buses:</b> '+esc(m.buses_text):''}</p><ol class="stops">${stopsHtml(m.itinerary,m.bus_list)}</ol>`).join(''));}
- $('#items').innerHTML=(k.items||[]).filter(x=>x.qty&&x.unit_cents).map(x=>`<tr><td>${esc(x.desc)}</td><td class="r">${x.qty}</td><td class="r">${money(x.unit_cents)}</td><td class="r">${money(Math.round(x.qty*x.unit_cents))}</td></tr>`).join('');
+ $('#items').innerHTML=(k.items||[]).filter(x=>x.desc||x.unit_cents).map(x=>`<tr><td>${esc(x.desc)}</td><td class="r">${x.qty}</td><td class="r">${money(x.unit_cents)}</td><td class="r">${money(Math.round(x.qty*x.unit_cents))}</td></tr>`).join('');
  $('#tots').innerHTML=`<tr><td colspan="3" class="r">Subtotal</td><td class="r">${money(k.subtotal_cents)}</td></tr>${k.tax_cents?`<tr><td colspan="3" class="r">Tax (${k.tax_rate}%)</td><td class="r">${money(k.tax_cents)}</td></tr>`:''}<tr class="big"><td colspan="3" class="r">Total</td><td class="r">${money(k.total_cents)}</td></tr>`;
  $('#terms').innerHTML=(k.terms||[]).map(x=>`<li>${esc(x)}</li>`).join('');
  const b=$('#banner');

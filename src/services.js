@@ -143,7 +143,7 @@ export async function sendQuote(id, actor, { skip_email = false, skip_sms = fals
   const plan = mailPlan(c.email, { extra_to: extra_to === undefined ? q.cc_emails : extra_to, only_to }); if (plan.one_time) { skip_email = false; skip_sms = true; }
   else if (extra_to !== undefined) update('quotes', id, { cc_emails: cleanEmails(extra_to).join(', ') }); // remembered for the next send
   if (!plan.to.length && !skip_email) throw Object.assign(new Error('Customer has no email.'), { status: 400 });
-  if (!q.total_cents) throw Object.assign(new Error('Quote total is $0, add pricing first.'), { status: 400 });
+  if (!parse(q.items, []).length) throw Object.assign(new Error('Add at least one line to the quote first.'), { status: 400 }); // a $0.00 line is fine, for example an included service
   const t = parse(q.trip, {});
   if (!finalDropoff(normItinerary(t.itinerary?.length ? t.itinerary : fromLegacy(t)))) throw Object.assign(new Error('Add the final drop-off address to the route before sending the quote.'), { status: 400 });
   const unsent = all('SELECT * FROM quote_revisions WHERE quote_id=? AND sent_at IS NULL ORDER BY revision', id);

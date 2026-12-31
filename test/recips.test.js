@@ -42,6 +42,11 @@ try {
   assert.equal((await call('GET', `/admin/invoices/${inv.id}`)).body.cc_emails, 'ap@example.com', 'remembered on the invoice too');
   const inv2 = (await call('POST', '/admin/invoices', { customer_id: cust, title: 'Inv2', items: [{ desc: 'Bus', qty: 1, unit_cents: 90000 }], tax_rate: 0 })).body;
   r = await call('POST', `/admin/invoices/${inv2.id}/send`, { only_to: 'copy@example.com' }); assert.equal(r.status, 200); assert.equal((await call('GET', `/admin/invoices/${inv2.id}`)).body.status, 'draft', 'one-time invoice copy leaves it a draft');
+  // a quote whose lines are $0.00 still shows them and can be sent
+  const qz = (await call('POST', '/admin/quotes', { customer_id: cust, title: 'Included', items: [{ desc: 'Courtesy shuttle (included)', qty: 1, unit_cents: 0 }], tax_rate: 0, trip })).body;
+  r = await call('POST', `/admin/quotes/${qz.id}/send`, { skip_sms: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal((await call('GET', `/admin/quotes/${qz.id}`)).body.status, 'sent');
+  const qzTok = (await call('GET', `/admin/quotes/${qz.id}`)).body.token; assert.equal((await call('GET', `/public/quote/${qzTok}`)).body.items[0].desc, 'Courtesy shuttle (included)');
+  assert.match(fs.readFileSync('public/quote.html', 'utf8'), /filter\(x=>x\.desc\|\|x\.unit_cents\)/, 'the quote page lists $0.00 lines');
   // the printed quote is a real PDF in the invoice layout
   r = await call('GET', `/admin/quotes/${q.id}/pdf`); assert.equal(r.status, 200); assert.match(r.ct, /pdf/); assert.equal(r.body.subarray(0, 4).toString(), '%PDF'); assert.ok(r.body.length > 2500);
   const tok = (await call('GET', `/admin/quotes/${q.id}`)).body.token;

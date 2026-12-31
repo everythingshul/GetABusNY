@@ -144,7 +144,7 @@ export async function contractPdf(k, sigPng) {
     customerItinerary(m.itinerary).forEach((x, i) => text(`${i + 1}. ${x.kind === 'final' ? 'Final drop-off' : KINDS[x.kind]}: ${x.address}${x.time ? ' @ ' + fmtWhen(x.time) : ''}${x.wait_min ? ' (wait ' + x.wait_min + ' min)' : ''}${servedBy(x, m.bus_list || [])}`));
   });
   head('Price');
-  (b.items || []).filter((x) => x.qty && x.unit_cents).forEach((x) => text(`${x.desc}    ${x.qty} x ${money(x.unit_cents)} = ${money(Math.round(x.qty * x.unit_cents))}`));
+  (b.items || []).filter((x) => x.desc || x.unit_cents).forEach((x) => text(`${x.desc}    ${x.qty} x ${money(x.unit_cents)} = ${money(Math.round(x.qty * x.unit_cents))}`));
   if (b.tax_cents) text(`Tax (${b.tax_rate}%): ${money(b.tax_cents)}`);
   text(`TOTAL: ${money(b.total_cents)}    Deposit to book (${b.deposit_pct}%): ${money(b.deposit_cents)}`, { f: bold, size: 11 });
   head('Terms');
