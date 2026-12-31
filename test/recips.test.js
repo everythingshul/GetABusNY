@@ -47,6 +47,7 @@ try {
   r = await call('POST', `/admin/quotes/${qz.id}/send`, { skip_sms: true }); assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal((await call('GET', `/admin/quotes/${qz.id}`)).body.status, 'sent');
   const qzTok = (await call('GET', `/admin/quotes/${qz.id}`)).body.token; assert.equal((await call('GET', `/public/quote/${qzTok}`)).body.items[0].desc, 'Courtesy shuttle (included)');
   assert.match(fs.readFileSync('public/quote.html', 'utf8'), /filter\(x=>x\.desc\|\|x\.unit_cents\)/, 'the quote page lists $0.00 lines');
+  assert.match(fs.readFileSync('public/quote.html', 'utf8'), /confirmed once your deposit is confirmed with our billing department/, 'the quote page explains when the booking is confirmed');
   // the printed quote is a real PDF in the invoice layout
   r = await call('GET', `/admin/quotes/${q.id}/pdf`); assert.equal(r.status, 200); assert.match(r.ct, /pdf/); assert.equal(r.body.subarray(0, 4).toString(), '%PDF'); assert.ok(r.body.length > 2500);
   const tok = (await call('GET', `/admin/quotes/${q.id}`)).body.token;
