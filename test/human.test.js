@@ -43,7 +43,7 @@ try {
   for (const [p, b] of [['/api/public/contact', { name: 'A', email: 'a@b.com', body: 'hi hi hi' }], ['/api/public/invoice-lookup', { number: 'INV-1', email: 'a@b.com' }], ['/api/public/quote/x/question', { message: 'hi' }], ['/api/public/quote/x/accept', {}], ['/api/public/quote/x/decline', {}], ['/api/public/rfq/x', { price: 5 }], ['/api/public/contract/x/sign', {}], ['/api/public/invoice/x/pay', { mode: 'full' }], ['/api/public/invoice/x/hold', {}], ['/api/public/save-card/1/x/intent', {}]]) {
     const x = await post(p, b); assert.equal(x.status, 403, `${p} needs the check`); assert.equal(x.body.code, 'human');
   }
-  const ch3 = await fetch(`${base}/api/public/chesky/handoff`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); assert.ok([403, 404].includes(ch3.status), 'the chat refuses unchecked messages (or is not switched on)');
+  const ch3 = await fetch(`${base}/api/public/chesky/handoff`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); assert.notEqual(ch3.status, 403, 'the chat is not asked for the anti-bot check');
   // with a good token the request goes past the check (it is then judged on its own merits)
   const c4 = await challenge(); await sleep(2200); const x = await post('/api/public/contact', { name: 'Real Person', email: 'real@example.com', subject: 'Hello', body: 'A real message here.' }, tokenOf(c4)); assert.equal(x.status, 200, JSON.stringify(x.body));
   // the hidden website field still catches a bot that solved the puzzle

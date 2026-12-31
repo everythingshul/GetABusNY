@@ -11,7 +11,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { db, all, one, run, now as isoNow, token, getSetting, getJSON, parse } from './db.js';
 import { limit } from './auth.js';
-import { requireHuman } from './human.js';
 import { env, sendEmail, emailShell, esc, notifyOwner, BASE_URL, createTerminalIntent, money } from './integrations.js';
 import { cardFee } from './db.js';
 import { createRequest, dashboard, scheduleTask, invoiceBalance, fmtDate } from './services.js';
@@ -435,7 +434,7 @@ export function chatPublicRouter() {
     res.json({ id, kind, mime: c.mime, dur: kind === 'voice' ? dur : undefined });
   });
 
-  r.post('/ask', askL, requireHuman, async (req, res, next) => {
+  r.post('/ask', askL, async (req, res, next) => {
     try {
       if (getSetting('chesky_public') !== '1') return res.status(404).json({ error: 'Chat is off' });
       const typed = clean(req.body?.question, MAX_TEXT);
@@ -461,7 +460,7 @@ export function chatPublicRouter() {
     } catch (e) { next(e); }
   });
 
-  r.post('/handoff', handL, requireHuman, async (req, res, next) => {
+  r.post('/handoff', handL, async (req, res, next) => {
     try {
       const b = req.body || {};
       const email = oneLine(b.email, 200), message = clean(b.message, MAX_TEXT);
@@ -482,7 +481,7 @@ export function chatPublicRouter() {
     } catch (e) { next(e); }
   });
 
-  r.post('/send', sendL, requireHuman, async (req, res, next) => {
+  r.post('/send', sendL, async (req, res, next) => {
     try {
       const conv = getConv(req.body?.id);
       if (!conv) return res.status(404).json({ error: 'Not found' });
