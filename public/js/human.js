@@ -50,7 +50,7 @@ function css() {
 }
 /** Put the box into a form, just above its send button. */
 export function protectForm(form) {
-  if (!form || form._hbox || (form.getAttribute('method') || '').toLowerCase() === 'get' || form.hasAttribute('data-nohuman')) return;
+  if (!form || form._hbox || (form.getAttribute('method') || '').toLowerCase() === 'get' || form.hasAttribute('data-nohuman') || form.closest('#chesky-root')) return;
   css();
   const box = document.createElement('div'); box.className = 'hbox';
   box.innerHTML = '<label><input type="checkbox" required> <span>I\'m not a robot</span></label><span class="hs" role="status" aria-live="polite"></span>';
